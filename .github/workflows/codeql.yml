@@ -20,7 +20,8 @@ permissions: {}
 
 concurrency:
   group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  # Only superseded PR runs are cancelled: a cancelled run on dev uploads a failed analysis.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   languages:
@@ -55,7 +56,9 @@ jobs:
           selected=()
           for lang in "${!pattern[@]}"; do
             grep -qE "${pattern[$lang]}" <<< "$tree" || continue
-            if [ "$EVENT" = "pull_request" ] \
+            # actions is analyzed on every PR (about 40 s), so every commit has CodeQL results
+            # for the "Require code scanning results" rule.
+            if [ "$EVENT" = "pull_request" ] && [ "$lang" != "actions" ] \
                && ! grep -qE "${pattern[$lang]}|^\.github/workflows/codeql\.yml$" <<< "$changed"; then
               continue
             fi
