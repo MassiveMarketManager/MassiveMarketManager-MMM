@@ -13,20 +13,21 @@ Thanks for your interest! This document explains where to base your work and how
 
 ## Branches
 
-Backend and frontend are developed on separate, long-lived branches that contain **only their own part of the tree**:
+Backend, frontend and the ML model are developed on separate, long-lived branches that contain **only their own part of the tree**:
 
-| Branch             | Contains                 | Base your work on it when you change… |
-|--------------------|--------------------------|---------------------------------------|
-| `feature/backend`  | `backend/`, `ml/`, `docs/` | anything in `backend/`, `ml/`, `docs/` |
-| `feature/frontend` | `frontend/`                | anything in `frontend/`                |
-| `dev`              | everything                 | **never** — see below                  |
-| `main`             | repository meta files      | **never**                              |
+| Branch                | Contains                 | Base your work on it when you change… |
+|-----------------------|--------------------------|---------------------------------------|
+| `feature/backend`     | `backend/`, `docs/`        | anything in `backend/`, `docs/`        |
+| `feature/frontend`    | `frontend/`                | anything in `frontend/`                |
+| `feature/ml-workflow` | `ml/`                      | anything in `ml/`                      |
+| `dev`                 | everything                 | **never** — see below                  |
+| `main`                | repository meta files      | **never**                              |
 
-Both feature branches also carry `.github/` (CI workflows) and `README.md`. Do not change them unless the issue is about them.
+All feature branches also carry `.github/` (CI workflows) and `README.md`. Do not change them unless the issue is about them. `feature/backend` still holds an old copy of `ml/`; never change `ml/` there.
 
-`dev` is the integration branch. It only receives merges from `feature/backend` and `feature/frontend`, done by maintainers when a release is prepared. **Pull requests into `dev` or `main` are not accepted.**
+`dev` is the integration branch. It only receives merges from the feature branches, done by maintainers when a release is prepared. **Pull requests into `dev` or `main` are not accepted.**
 
-Because `dev` contains the whole tree and the feature branches do not, a branch created from `dev` cannot simply be retargeted: its PR against a feature branch would contain the entire other half of the repository. Start from the right feature branch:
+Because `dev` contains the whole tree and the feature branches do not, a branch created from `dev` cannot simply be retargeted: its PR against a feature branch would contain the entire rest of the repository. Start from the right feature branch:
 
 ```bash
 # frontend change
@@ -36,6 +37,10 @@ git switch -c my-fix upstream/feature/frontend
 # backend change
 git fetch upstream
 git switch -c my-fix upstream/feature/backend
+
+# ML change
+git fetch upstream
+git switch -c my-fix upstream/feature/ml-workflow
 ```
 
 (`upstream` = this repository, `origin` = your fork.)
@@ -43,11 +48,11 @@ git switch -c my-fix upstream/feature/backend
 If you already based your branch on `dev`, move your commits over:
 
 ```bash
-git rebase --onto upstream/feature/frontend upstream/dev my-fix   # or feature/backend
+git rebase --onto upstream/feature/frontend upstream/dev my-fix   # or feature/backend, feature/ml-workflow
 git push --force-with-lease
 ```
 
-A change that touches both `backend/` and `frontend/` needs **two PRs**, one per feature branch.
+A change that touches more than one of `backend/`, `frontend/` and `ml/` needs **one PR per feature branch**.
 
 ## Picking an issue
 
