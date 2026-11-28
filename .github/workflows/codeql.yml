@@ -1,0 +1,116 @@
+name: CodeQL
+
+# Advanced setup. Replaces GitHub's default setup, which analyzes the head of a pull request:
+# feature branches contain only part of the tree, so that failed for languages the branch does not
+# contain. Here every pull request is analyzed on its merge result, only for languages that are
+# present in that tree and touched by the pull request. No code from the pull request is built or run
+# (build-mode: none for every language).
+#
+# Keep this file identical on every long-lived branch.
+
+on:
+  pull_request:
+    branches: [ "dev", "feature/backend", "feature/frontend", "feature/ml-workflow", "hotfix-*", "release-*" ]
+  push:
+    branches: [ "dev" ]
+  schedule:
+    - cron: "17 3 * * 1"   # weekly full scan of the default branch
+
+permissions: {}
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  languages:
+    name: Select languages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      # For pull_request this is the merge commit refs/pull/N/merge; HEAD^1 is the base branch tip.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          declare -A pattern=(
+            [java-kotlin]='\.(java|kt|kts)$|(^|/)pom\.xml$|(^|/)\.mvn/'
+            [javascript-typescript]='\.(js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|html|htm)$'
+            [python]='\.py$'
+            [actions]='^\.github/(workflows|actions)/'
+          )
+          tree=$(git ls-files)
+          if [ "$EVENT" = "pull_request" ]; then
+            # --no-renames: a moved file shows up as its old and its new path.
+            changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          fi
+          selected=()
+          for lang in "${!pattern[@]}"; do
+            grep -qE "${pattern[$lang]}" <<< "$tree" || continue
+            if [ "$EVENT" = "pull_request" ] \
+               && ! grep -qE "${pattern[$lang]}|^\.github/workflows/codeql\.yml$" <<< "$changed"; then
+              continue
+            fi
+            selected+=("$lang")
+          done
+          matrix=$(printf '%s\n' "${selected[@]}" | jq -R . | jq -cs 'map(select(length > 0)) | sort')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "Languages to analyze: $matrix"
+
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    needs: languages
+    if: needs.languages.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.languages.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+
+  # The required check. Analysis job names depend on the languages, so they cannot be required
+  # directly. This job always reports and fails unless language selection succeeded and every
+  # selected analysis succeeded.
+  codeql:
+    name: CodeQL result
+    needs: [ languages, analyze ]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          LANGUAGES: ${{ needs.languages.result }}
+          ANALYZE: ${{ needs.analyze.result }}
+          MATRIX: ${{ needs.languages.outputs.matrix }}
+        run: |
+          echo "languages=$LANGUAGES analyze=$ANALYZE matrix=$MATRIX"
+          [ "$LANGUAGES" = "success" ] || { echo "Language selection did not succeed"; exit 1; }
+          if [ "$MATRIX" = "[]" ]; then
+            [ "$ANALYZE" = "skipped" ] || { echo "Unexpected analyze result"; exit 1; }
+          else
+            [ "$ANALYZE" = "success" ] || { echo "Analysis did not succeed"; exit 1; }
+          fi
