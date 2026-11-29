@@ -1,0 +1,38 @@
+name: Dependency submission
+
+# Submits the resolved Maven dependency tree of backend/ to the GitHub dependency graph, so that
+# Dependabot alerts cover backend dependencies (pom.xml alone is not enough for transitive ones).
+# Alerts are raised for the default branch, so this runs on pushes to dev.
+
+on:
+  push:
+    branches: [ "dev" ]
+    paths: [ "backend/pom.xml", "backend/.mvn/**", ".github/workflows/dependency-submission.yml" ]
+  schedule:
+    - cron: "41 3 * * 1"   # weekly, so newly resolved transitive versions are picked up
+
+permissions: {}
+
+concurrency:
+  group: dependency-submission
+  cancel-in-progress: false
+
+jobs:
+  maven:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # required by the dependency submission API
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - uses: advanced-security/maven-dependency-submission-action@a64327a7329c9939cf675e458452febe1894a70c # v6.0.1
+        with:
+          directory: backend
+          ignore-maven-wrapper: true
