@@ -10,7 +10,8 @@ name: CodeQL
 
 on:
   pull_request:
-    branches: [ "dev", "feature/backend", "feature/frontend", "feature/ml-workflow", "hotfix-*", "release-*" ]
+    # Same branch patterns as the "CodeQL required" ruleset, so the required check always reports.
+    branches: [ "dev", "feature/*", "hotfix-*", "release-*" ]
   push:
     branches: [ "dev" ]
   schedule:
@@ -42,11 +43,18 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          declare -A pattern=(
-            [java-kotlin]='\.(java|kt|kts)$|(^|/)pom\.xml$|(^|/)\.mvn/'
+          # source: files that make the language present in the tree (otherwise its analysis fails
+          # with "no source code"). extra: other files its queries read, which also trigger it on a PR.
+          declare -A source=(
+            [java-kotlin]='\.(java|kt|kts)$'
             [javascript-typescript]='\.(js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|html|htm)$'
             [python]='\.py$'
             [actions]='^\.github/(workflows|actions)/'
+          )
+          declare -A extra=(
+            # Java queries also read XML and Spring configuration (e.g. actuator exposure in application.properties).
+            [java-kotlin]='\.(xml|properties)$|(^|/)application[^/]*\.ya?ml$|(^|/)\.mvn/'
+            [javascript-typescript]='(^|/)package\.json$'
           )
           tree=$(git ls-files)
           if [ "$EVENT" = "pull_request" ]; then
@@ -54,12 +62,14 @@ jobs:
             changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
           fi
           selected=()
-          for lang in "${!pattern[@]}"; do
-            grep -qE "${pattern[$lang]}" <<< "$tree" || continue
+          for lang in "${!source[@]}"; do
+            grep -qE "${source[$lang]}" <<< "$tree" || continue
             # actions is analyzed on every PR (about 40 s), so every commit has CodeQL results
             # for the "Require code scanning results" rule.
+            trigger="${source[$lang]}|^\.github/workflows/codeql\.yml$"
+            [ -n "${extra[$lang]:-}" ] && trigger="$trigger|${extra[$lang]}"
             if [ "$EVENT" = "pull_request" ] && [ "$lang" != "actions" ] \
-               && ! grep -qE "${pattern[$lang]}|^\.github/workflows/codeql\.yml$" <<< "$changed"; then
+               && ! grep -qE "$trigger" <<< "$changed"; then
               continue
             fi
             selected+=("$lang")
