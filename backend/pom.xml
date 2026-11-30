@@ -5,7 +5,7 @@
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>4.0.5</version>
+		<version>4.2.0</version>
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
 	<groupId>com.massivemarketmanager</groupId>
@@ -28,11 +28,6 @@
 	</scm>
 	<properties>
 		<java.version>25</java.version>
-		<lombok.version>1.18.48</lombok.version>
-    <!-- Overrides Boot's managed 2.4.240: there the CHECK on the op_type discriminator
-         (op_type in ('BUY','SELL')) keeps the session that created it, and @DataJpaTest
-         inserts fail with "database is already closed". Drop once Boot manages a fixed version. -->
-    <h2.version>2.5.252</h2.version>
     <mapstruct.version>1.6.3</mapstruct.version>
 	</properties>
 	<dependencies>
@@ -113,7 +108,7 @@
 		<dependency>
 			<groupId>org.springdoc</groupId>
 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-			<version>3.0.2</version>
+			<version>3.2.1</version>
 		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -123,7 +118,7 @@
 		<dependency>
 			<groupId>org.springframework.cloud</groupId>
 			<artifactId>spring-cloud-starter-vault-config</artifactId>
-			<version>5.0.3</version>
+			<version>5.1.0</version>
 		</dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -161,7 +156,6 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-compiler-plugin</artifactId>
-                <version>3.15.0</version>
 				<configuration>
                     <source>25</source>
                     <target>25</target>
@@ -180,7 +174,7 @@
                         <path>
                             <groupId>org.springframework.boot</groupId>
                             <artifactId>spring-boot-configuration-processor</artifactId>
-                            <version>4.0.5</version>
+                            <version>${project.parent.version}</version>
                         </path>
 					</annotationProcessorPaths>
                     <compilerArgs>
