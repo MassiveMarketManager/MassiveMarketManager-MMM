@@ -2,9 +2,10 @@ name: CodeQL
 
 # Advanced setup. Replaces GitHub's default setup, which analyzes the head of a pull request:
 # feature branches contain only part of the tree, so that failed for languages the branch does not
-# contain. Here every pull request is analyzed on its merge result, only for languages that are
-# present in that tree and touched by the pull request. No code from the pull request is built or run
-# (build-mode: none for every language).
+# contain. Here every pull request is analyzed on its merge result, for every language present in
+# that tree. All present languages, not only the changed ones: the "Require code scanning results"
+# rule expects a PR into dev to provide every configuration dev has. No code from the pull request
+# is built or run (build-mode: none for every language).
 #
 # Keep this file identical on every long-lived branch.
 
@@ -33,46 +34,25 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
-      # For pull_request this is the merge commit refs/pull/N/merge; HEAD^1 is the base branch tip.
+      # For pull_request this is the merge commit refs/pull/N/merge.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
 
       - id: select
-        env:
-          EVENT: ${{ github.event_name }}
         run: |
-          # source: files that make the language present in the tree (otherwise its analysis fails
-          # with "no source code"). extra: other files its queries read, which also trigger it on a PR.
+          # A language is analyzed if its source files are present in the tree; a language without
+          # source files would fail with "no source code" (feature branches hold part of the tree).
           declare -A source=(
             [java-kotlin]='\.(java|kt|kts)$'
             [javascript-typescript]='\.(js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|html|htm)$'
             [python]='\.py$'
             [actions]='^\.github/(workflows|actions)/'
           )
-          declare -A extra=(
-            # Java queries also read XML and Spring configuration (e.g. actuator exposure in application.properties).
-            [java-kotlin]='\.(xml|properties)$|(^|/)application[^/]*\.ya?ml$|(^|/)\.mvn/'
-            [javascript-typescript]='(^|/)package\.json$'
-          )
           tree=$(git ls-files)
-          if [ "$EVENT" = "pull_request" ]; then
-            # --no-renames: a moved file shows up as its old and its new path.
-            changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
-          fi
           selected=()
           for lang in "${!source[@]}"; do
-            grep -qE "${source[$lang]}" <<< "$tree" || continue
-            # actions is analyzed on every PR (about 40 s), so every commit has CodeQL results
-            # for the "Require code scanning results" rule.
-            trigger="${source[$lang]}|^\.github/workflows/codeql\.yml$"
-            [ -n "${extra[$lang]:-}" ] && trigger="$trigger|${extra[$lang]}"
-            if [ "$EVENT" = "pull_request" ] && [ "$lang" != "actions" ] \
-               && ! grep -qE "$trigger" <<< "$changed"; then
-              continue
-            fi
-            selected+=("$lang")
+            if grep -qE "${source[$lang]}" <<< "$tree"; then selected+=("$lang"); fi
           done
           matrix=$(printf '%s\n' "${selected[@]}" | jq -R . | jq -cs 'map(select(length > 0)) | sort')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
