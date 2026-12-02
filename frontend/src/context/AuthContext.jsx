@@ -26,7 +26,7 @@ export function AuthProvider({ children }) {
       try {
         const me = await apiClient.get("/api/users/me")
         if (!cancelled) setUser(me)
-      } catch (e) {
+      } catch {
         // Token is invalid/expired — drop it
         clearAuthTokens()
         if (!cancelled) setUser(null)

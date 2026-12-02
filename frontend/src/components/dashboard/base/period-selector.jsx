@@ -16,7 +16,7 @@ function getPresetRange(key) {
   return undefined
 }
 
-export function PeriodSelector({ onChange, defaultValue = "7" }) {
+export function PeriodSelector({ onChange }) {
   const [open, setOpen] = useState(false)
   const [view, setView] = useState("list")   
   const [label, setLabel] = useState("Last 7 days")

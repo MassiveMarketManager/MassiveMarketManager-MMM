@@ -168,7 +168,7 @@ export default function DashboardBots() {
   const [selectedBot, setSelectedBot] = useState(null)
   const [selectedStrategy, setSelectedStrategy] = useState(null)
 
-  const [models, setModels] = useState(["USDC/ETH", "USDT/WBTC", "DAI/ETH"])
+  const [models] = useState(["USDC/ETH", "USDT/WBTC", "DAI/ETH"])
 
   const handleSelectBot = (bot, aktion) => {
     setSelectedBot(bot)
