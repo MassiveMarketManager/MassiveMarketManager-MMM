@@ -28,6 +28,15 @@ export default defineConfig([
       'react-hooks/rules-of-hooks': 'error',
       'react-hooks/exhaustive-deps': 'warn',
       'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
+      // These files export a component together with its variants or hook (shadcn/ui pattern);
+      // editing them triggers a full reload instead of fast refresh, which is acceptable.
+      'react-refresh/only-export-components': ['error', {
+        allowConstantExport: true,
+        allowExportNames: [
+          'badgeVariants', 'buttonVariants', 'toggleVariants',
+          'useSidebar', 'useTheme', 'useAuth', 'ApiError',
+        ],
+      }],
     },
   },
 ])

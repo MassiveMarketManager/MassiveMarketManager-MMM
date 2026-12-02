@@ -1,6 +1,5 @@
 import { Button } from "@/components/ui/button"
 import { ArrowRight, Brain, Shield, Zap, BarChart3 } from "lucide-react"
-import { useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { Header } from "@/components/landing/Header"
 
