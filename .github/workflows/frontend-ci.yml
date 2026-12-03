@@ -3,8 +3,9 @@ name: Frontend CI
 on:
   pull_request:
     branches: [ "feature/frontend", "dev", "hotfix-*", "release-*" ]
-    # No paths filter: frontend_lint_build is a required check and must report on every PR.
-    # The changes job skips it when frontend/ is untouched; a skipped job counts as passed.
+    # The branches where frontend_lint_build is a required check (main holds no frontend code).
+    # No paths filter: the check must report on every PR into these branches. The changes job
+    # skips it when frontend/ is untouched; a skipped job counts as passed.
 
 permissions:
   contents: read
