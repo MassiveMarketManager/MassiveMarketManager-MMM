@@ -1,25 +1,16 @@
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ArrowLeft } from "lucide-react"
 
 export function NewStrategyForm({ onSubmit, onCancel, isFromBotForm, isEdit, data }) {
-  const [name, setName] = useState("")
-  const [lossLimit, setLossLimit] = useState("")
-  const [incomeLimit, setIncomeLimit] = useState("")
-  const [potentialIncomeLimit, setPotentialIncomeLimit] = useState("")
-  const [recheckPeriod, setRecheckPeriod] = useState("")
-
-  useEffect(() => {
-    if (isEdit && data) {
-      setName(data.name)
-      setLossLimit(data.lossLimit)
-      setIncomeLimit(data.incomeLimit)
-      setPotentialIncomeLimit(data.potentialIncomeLimit)
-      setRecheckPeriod(data.recheckPeriod)
-    }
-  }, [isEdit, data])
+  const initialValues = isEdit ? data : null
+  const [name, setName] = useState(initialValues?.name ?? "")
+  const [lossLimit, setLossLimit] = useState(initialValues?.lossLimit ?? "")
+  const [incomeLimit, setIncomeLimit] = useState(initialValues?.incomeLimit ?? "")
+  const [potentialIncomeLimit, setPotentialIncomeLimit] = useState(initialValues?.potentialIncomeLimit ?? "")
+  const [recheckPeriod, setRecheckPeriod] = useState(initialValues?.recheckPeriod ?? "")
 
   const handleSubmit = (e) => {
     e.preventDefault()

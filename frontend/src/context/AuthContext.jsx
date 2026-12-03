@@ -11,15 +11,11 @@ const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => Boolean(getAccessToken()))
 
   // On mount, try to restore session from a stored access token
   useEffect(() => {
-    const token = getAccessToken()
-    if (!token) {
-      setLoading(false)
-      return
-    }
+    if (!getAccessToken()) return
 
     let cancelled = false
     ;(async () => {

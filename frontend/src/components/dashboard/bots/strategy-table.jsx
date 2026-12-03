@@ -103,6 +103,8 @@ export function StrategyTable({data, openDialog, onSelect}) {
 ]
 
 
+  // TanStack Table v8 returns methods that read live table state and cannot be safely memoized.
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data: data,
     columns: strategyColumns,
