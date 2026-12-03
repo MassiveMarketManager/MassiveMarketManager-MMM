@@ -1,4 +1,4 @@
-import {useState, useEffect} from "react"
+import {useState} from "react"
 import {
   Dialog,
   DialogContent,
@@ -77,12 +77,17 @@ export function UniversalDialog({
   const [mode, setMode] = useState(initialMode)
   const [action, setAction] = useState(initialAction)
 
-  useEffect(() => {
+  const [previousDialog, setPreviousDialog] = useState({ open, initialMode, initialAction })
+
+  // Reset local navigation when the parent requests a new dialog.
+  if (open !== previousDialog.open || initialMode !== previousDialog.initialMode ||
+      initialAction !== previousDialog.initialAction) {
+    setPreviousDialog({ open, initialMode, initialAction })
     if (open) {
       setMode(initialMode)
       setAction(initialAction)
     }
-  }, [open, initialMode, initialAction])
+  }
 
   const handleStrategyFromBotSubmit = (strategy) => {
     handleNewStrategy(strategy)
@@ -164,6 +169,7 @@ export function UniversalDialog({
       edit: {
         title: "Edit this Strategy",
         component: (<NewStrategyForm
+              key={selectedStrategy?.id}
               onSubmit={handleUpdateStartegy}
               onCancel={() => onOpenChange(false)}
               isFromBotForm={false}

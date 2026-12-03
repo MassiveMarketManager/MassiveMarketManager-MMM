@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react"
 import { Area, AreaChart, CartesianGrid, XAxis } from "recharts"
 
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -32,6 +31,8 @@ const chartData = [
   { date: "2024-06-30", balance: 446 },
 ]
 
+const mobileChartData = chartData.slice(-7)
+
 const chartConfig = {
   balance: {
     label: "Balance",
@@ -41,18 +42,7 @@ const chartConfig = {
 
 export function ChartArea() {
   const isMobile = useIsMobile()
-  const [data, setData] = useState(chartData)
-
-  // Можно оставить useEffect, если хочешь динамику для mobile
-  useEffect(() => {
-    if (isMobile) {
-      // например, показывать только последние 7 дней
-      const last7 = chartData.slice(-7)
-      setData(last7)
-    } else {
-      setData(chartData)
-    }
-  }, [isMobile])
+  const data = isMobile ? mobileChartData : chartData
 
   return (
     <Card className="@container/card">
