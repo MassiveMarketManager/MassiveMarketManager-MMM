@@ -26,11 +26,12 @@ services:
       - backend_mmm_net
 
   # -------- DEV (never started by the prod profile) --------
+  # No restart policy for vault-dev and app-dev: dev-mode Vault keeps its data in memory, so after a
+  # restart it is empty and vault-seed does not run again. Start the dev stack again with `up` instead.
   vault-dev:
     image: hashicorp/vault:1.15
     container_name: mmm_vault_dev
     profiles: ["dev"]
-    restart: unless-stopped
     environment:
       VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_TOKEN:?set VAULT_TOKEN in .env}
       VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
@@ -75,7 +76,6 @@ services:
       target: runtime
     container_name: mmm_backend_dev
     profiles: ["dev"]
-    restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
       vault-dev: { condition: service_healthy }
