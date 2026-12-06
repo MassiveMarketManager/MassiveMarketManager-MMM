@@ -46,28 +46,17 @@ This architecture allows MMM to operate as a scalable, modular DeFi instrument c
 
 **Requirements:** Docker & Docker Compose  
 
-1. Clone the repo and create a `.env` file (see example below).  
-2. Start services:  
+1. Clone the repo, copy `backend/env.example` to `backend/.env` and fill in every value.
+   `env.example` explains how to generate each secret; there are no default credentials.
+2. Start the backend with its database and a local dev Vault:
    ```bash
-   docker compose up -d --build
-   ```  
+   cd backend
+   docker compose --profile dev up -d --build
+   ```
 3. Access:
-   - API: [http://localhost:8080](http://localhost:8080)  
-   - Dashboard: [http://localhost:3000](http://localhost:3000)  
-   - Database: `localhost:5432`  
-
-**Example `.env`:**
-```env
-POSTGRES_USER=mmm
-POSTGRES_PASSWORD=mmm_password
-POSTGRES_DB=mmm
-POSTGRES_PORT=5432
-APP_PORT=8080
-FRONTEND_PORT=3000
-SPRING_PROFILES_ACTIVE=dev
-SPRING_JPA_HIBERNATE_DDL_AUTO=update
-TZ=UTC
-```
+   - API: [http://localhost:9000](http://localhost:9000) (bound to `127.0.0.1` only)
+   - Database: not published on the host; use `docker exec -it mmm_postgres psql -U <user> -d <db>`
+   - Frontend: see [`frontend/README.md`](frontend/README.md)
 
 ---
 
