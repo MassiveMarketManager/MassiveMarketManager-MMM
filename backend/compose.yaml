@@ -128,7 +128,6 @@ services:
       # Runtime role: data access only. Flyway migrates with the schema owner role.
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
-      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
       SPRING_FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
       SERVER_PORT: 9000
@@ -199,7 +198,6 @@ services:
       # Runtime role: data access only. Flyway migrates with the schema owner role.
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
-      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
       SPRING_FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
       SERVER_PORT: 9000

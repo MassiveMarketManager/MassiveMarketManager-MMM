@@ -64,9 +64,13 @@ This architecture allows MMM to operate as a scalable, modular DeFi instrument c
    - Frontend: see [`frontend/README.md`](frontend/README.md)
 
 The database schema is created and changed only by Flyway migrations in
-`backend/src/main/resources/db/migration`; Hibernate only validates it. A local database created
-before Flyway was introduced must be recreated once: `docker compose --profile dev down -v`
-(this deletes the local data).
+`backend/src/main/resources/db/migration`; Hibernate only validates it.
+
+The database roles are created by `backend/ops/db/init` only when the data volume is empty. A local
+database created before the separate roles (or before Flyway) were introduced therefore has neither
+the roles nor the right table owner, and the backend cannot log in to it. There is no in-place
+upgrade: recreate it once with `docker compose --profile dev down -v` (this deletes the local data),
+after adding the `DB_OWNER_*` and `DB_APP_*` variables from `backend/env.example` to `backend/.env`.
 
 The backend runs only through compose. PostgreSQL and Vault publish no host ports and Vault is
 addressed as `vault:8200` on the compose network, so `./mvnw spring-boot:run` or a run from the IDE
