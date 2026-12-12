@@ -5,18 +5,39 @@
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine3.25@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     container_name: mmm_postgres
     restart: unless-stopped
+    # pg_hba.conf: network logins only for the owner and application roles, only with SCRAM.
+    # Every connection, disconnection and failed login is logged with user, database and client.
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+      - -c
+      - "log_line_prefix=%m [%p] user=%u db=%d client=%r "
     environment:
+      # Bootstrap superuser: initialization and docker exec only, rejected over the network
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      # Roles created by ops/db/init/01-roles.sh on the first start
+      DB_OWNER_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       TZ: ${TZ:-UTC}
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - mmm_pgdata:/var/lib/postgresql/data
       - ./ops/db/init:/docker-entrypoint-initdb.d:ro
+      - ./ops/db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
@@ -104,8 +125,12 @@ services:
       SPRING_APPLICATION_NAME: MassiveMarketManager
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # Runtime role: data access only. Flyway migrates with the schema owner role.
+      SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
+      SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
+      SPRING_FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+      SPRING_FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
       SERVER_PORT: 9000
       TZ: ${TZ:-UTC}
       # Spring Cloud Vault
@@ -171,8 +196,12 @@ services:
       SPRING_APPLICATION_NAME: MassiveMarketManager
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # Runtime role: data access only. Flyway migrates with the schema owner role.
+      SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
+      SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
+      SPRING_FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+      SPRING_FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
       SERVER_PORT: 9000
       TZ: ${TZ:-UTC}
       SPRING_CONFIG_IMPORT: "vault://"
