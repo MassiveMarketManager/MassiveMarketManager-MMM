@@ -61,6 +61,11 @@ This architecture allows MMM to operate as a scalable, modular DeFi instrument c
    - Database: not published on the host; use `docker exec -it mmm_postgres psql -U <user> -d <db>`
    - Frontend: see [`frontend/README.md`](frontend/README.md)
 
+The database schema is created and changed only by Flyway migrations in
+`backend/src/main/resources/db/migration`; Hibernate only validates it. A local database created
+before Flyway was introduced must be recreated once: `docker compose --profile dev down -v`
+(this deletes the local data).
+
 The backend runs only through compose. PostgreSQL and Vault publish no host ports and Vault is
 addressed as `vault:8200` on the compose network, so `./mvnw spring-boot:run` or a run from the IDE
 is not supported.
