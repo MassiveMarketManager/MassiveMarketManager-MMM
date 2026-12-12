@@ -70,6 +70,25 @@ services:
     restart: "no"
     networks: [ "backend_mmm_net" ]
 
+  # Catches all mail of the dev backend; nothing is relayed outside. Web UI: http://127.0.0.1:8025
+  mailpit:
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    container_name: mmm_mailpit
+    profiles: ["dev"]
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      MP_SMTP_DISABLE_RDNS: "true"
+      MP_DISABLE_VERSION_CHECK: "true"
+    # SMTP (1025) is reachable only on backend_mmm_net
+    ports: [ "127.0.0.1:8025:8025" ]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [ "backend_mmm_net" ]
+
   app-dev:
     build:
       context: .
@@ -80,6 +99,7 @@ services:
       postgres: { condition: service_healthy }
       vault-dev: { condition: service_healthy }
       vault-seed: { condition: service_completed_successfully }
+      mailpit: { condition: service_healthy }
     environment:
       SPRING_APPLICATION_NAME: MassiveMarketManager
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
@@ -97,10 +117,13 @@ services:
       SPRING_CLOUD_VAULT_APPLICATION_NAME: app
       SPRING_CLOUD_VAULT_FAIL_FAST: "true"
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
-      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-smtp.eu.mailgun.org}
-      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
-      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:?set SPRING_MAIL_USERNAME in .env}
-      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:?set SPRING_MAIL_PASSWORD in .env}
+      # Mail goes to Mailpit, never to a real SMTP server; SPRING_MAIL_* from .env are used only by prod
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: "1025"
+      SPRING_MAIL_USERNAME: ""
+      SPRING_MAIL_PASSWORD: ""
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH: "false"
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE: "false"
       APP_MAIL_FROM: ${APP_MAIL_FROM:-no-reply@massivemarketmanager.de}
       APP_FRONTEND_BASE_URL: ${APP_FRONTEND_BASE_URL:-https://massivemarketmanager.de}
     ports: [ "127.0.0.1:${APP_PORT:-9000}:9000" ]
