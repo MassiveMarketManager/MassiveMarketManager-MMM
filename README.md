@@ -48,15 +48,22 @@ This architecture allows MMM to operate as a scalable, modular DeFi instrument c
 
 1. Clone the repo, copy `backend/env.example` to `backend/.env` and fill in every value.
    `env.example` explains how to generate each secret; there are no default credentials.
-2. Start the backend with its database and a local dev Vault:
+2. Start the backend with its database, a local dev Vault and a mail catcher:
    ```bash
    cd backend
    docker compose --profile dev up -d --build
    ```
 3. Access:
    - API: [http://localhost:9000](http://localhost:9000) (bound to `127.0.0.1` only)
+   - Mail: every e-mail of the dev backend (e.g. the verification e-mail after sign-up) lands in
+     Mailpit at [http://localhost:8025](http://localhost:8025); nothing is sent to real addresses.
+     Take the `token` from the verification link and call `POST /api/auth/verify?token=…`.
    - Database: not published on the host; use `docker exec -it mmm_postgres psql -U <user> -d <db>`
    - Frontend: see [`frontend/README.md`](frontend/README.md)
+
+The backend runs only through compose. PostgreSQL and Vault publish no host ports and Vault is
+addressed as `vault:8200` on the compose network, so `./mvnw spring-boot:run` or a run from the IDE
+is not supported.
 
 ---
 
