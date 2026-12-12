@@ -58,13 +58,19 @@ This architecture allows MMM to operate as a scalable, modular DeFi instrument c
    - Mail: every e-mail of the dev backend (e.g. the verification e-mail after sign-up) lands in
      Mailpit at [http://localhost:8025](http://localhost:8025); nothing is sent to real addresses.
      Take the `token` from the verification link and call `POST /api/auth/verify?token=…`.
-   - Database: not published on the host; use `docker exec -it mmm_postgres psql -U <user> -d <db>`
+   - Database: not published on the host; use `docker exec -it mmm_postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB>`
+     (asks for `POSTGRES_PASSWORD`). The application connects as `DB_APP_USER` (data access only),
+     Flyway as `DB_OWNER_USER`; the superuser cannot log in over the network.
    - Frontend: see [`frontend/README.md`](frontend/README.md)
 
 The database schema is created and changed only by Flyway migrations in
-`backend/src/main/resources/db/migration`; Hibernate only validates it. A local database created
-before Flyway was introduced must be recreated once: `docker compose --profile dev down -v`
-(this deletes the local data).
+`backend/src/main/resources/db/migration`; Hibernate only validates it.
+
+The database roles are created by `backend/ops/db/init` only when the data volume is empty. A local
+database created before the separate roles (or before Flyway) were introduced therefore has neither
+the roles nor the right table owner, and the backend cannot log in to it. There is no in-place
+upgrade: recreate it once with `docker compose --profile dev down -v` (this deletes the local data),
+after adding the `DB_OWNER_*` and `DB_APP_*` variables from `backend/env.example` to `backend/.env`.
 
 The backend runs only through compose. PostgreSQL and Vault publish no host ports and Vault is
 addressed as `vault:8200` on the compose network, so `./mvnw spring-boot:run` or a run from the IDE

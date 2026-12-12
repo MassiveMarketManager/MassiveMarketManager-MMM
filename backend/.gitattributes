@@ -1,2 +1,5 @@
 /mvnw text eol=lf
 *.cmd text eol=crlf
+# Mounted into Linux containers: CRLF would break them.
+*.sh text eol=lf
+/ops/db/pg_hba.conf text eol=lf
