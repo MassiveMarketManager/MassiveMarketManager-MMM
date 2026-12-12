@@ -35,5 +35,9 @@ jobs:
             PR NUMBER: ${{ github.event.pull_request.number }}
 
             ${{ secrets.CLAUDE_REVIEW_PROMPT }}
+          # --permission-mode default keeps --allowedTools a strict list. Since claude-code-action
+          # v1.0.273 a workflow with a prompt otherwise runs in auto mode, where tool calls outside
+          # the list can be allowed by a safety review and workspace files can be edited.
           claude_args: |
+            --permission-mode default
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
