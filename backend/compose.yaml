@@ -5,18 +5,39 @@
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine3.25@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     container_name: mmm_postgres
     restart: unless-stopped
+    # pg_hba.conf: network logins only for the owner and application roles, only with SCRAM.
+    # Every connection, disconnection and failed login is logged with user, database and client.
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+      - -c
+      - "log_line_prefix=%m [%p] user=%u db=%d client=%r "
     environment:
+      # Bootstrap superuser: initialization and docker exec only, rejected over the network
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      # Roles created by ops/db/init/01-roles.sh on the first start
+      DB_OWNER_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       TZ: ${TZ:-UTC}
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - mmm_pgdata:/var/lib/postgresql/data
       - ./ops/db/init:/docker-entrypoint-initdb.d:ro
+      - ./ops/db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
@@ -24,6 +45,36 @@ services:
       retries: 5
     networks:
       - backend_mmm_net
+      - db_migrate
+
+  # Applies the Flyway migrations as the schema owner, then exits; the application starts only after
+  # it has succeeded and never gets the owner credentials. Its only network is internal: no internet.
+  migrate:
+    build:
+      context: .
+      target: migrate
+    container_name: mmm_migrate
+    depends_on:
+      postgres: { condition: service_healthy }
+    command: ["migrate"]
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+      FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+      FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+      # afterMigrate.sql revokes the application role's access to flyway_schema_history
+      FLYWAY_PLACEHOLDERS_APP_ROLE: ${DB_APP_USER:?set DB_APP_USER in .env}
+      FLYWAY_CLEAN_DISABLED: "true"
+      FLYWAY_VALIDATE_MIGRATION_NAMING: "true"
+      FLYWAY_REPORT_ENABLED: "false"
+      REDGATE_DISABLE_TELEMETRY: "true"
+      TZ: ${TZ:-UTC}
+    read_only: true
+    tmpfs: [ /tmp ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
+    restart: "no"
+    networks: [ db_migrate ]
 
   # -------- DEV (never started by the prod profile) --------
   # No restart policy for vault-dev and app-dev: dev-mode Vault keeps its data in memory, so after a
@@ -70,6 +121,25 @@ services:
     restart: "no"
     networks: [ "backend_mmm_net" ]
 
+  # Catches all mail of the dev backend; nothing is relayed outside. Web UI: http://127.0.0.1:8025
+  mailpit:
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    container_name: mmm_mailpit
+    profiles: ["dev"]
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      MP_SMTP_DISABLE_RDNS: "true"
+      MP_DISABLE_VERSION_CHECK: "true"
+    # SMTP (1025) is reachable only on backend_mmm_net
+    ports: [ "127.0.0.1:8025:8025" ]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [ "backend_mmm_net" ]
+
   app-dev:
     build:
       context: .
@@ -78,14 +148,17 @@ services:
     profiles: ["dev"]
     depends_on:
       postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       vault-dev: { condition: service_healthy }
       vault-seed: { condition: service_completed_successfully }
+      mailpit: { condition: service_healthy }
     environment:
       SPRING_APPLICATION_NAME: MassiveMarketManager
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # Runtime role: data access only. Migrations are applied by the migrate service.
+      SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
+      SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       SERVER_PORT: 9000
       TZ: ${TZ:-UTC}
       # Spring Cloud Vault
@@ -97,10 +170,13 @@ services:
       SPRING_CLOUD_VAULT_APPLICATION_NAME: app
       SPRING_CLOUD_VAULT_FAIL_FAST: "true"
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
-      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-smtp.eu.mailgun.org}
-      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
-      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:?set SPRING_MAIL_USERNAME in .env}
-      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:?set SPRING_MAIL_PASSWORD in .env}
+      # Mail goes to Mailpit, never to a real SMTP server; SPRING_MAIL_* from .env are used only by prod
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: "1025"
+      SPRING_MAIL_USERNAME: ""
+      SPRING_MAIL_PASSWORD: ""
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH: "false"
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE: "false"
       APP_MAIL_FROM: ${APP_MAIL_FROM:-no-reply@massivemarketmanager.de}
       APP_FRONTEND_BASE_URL: ${APP_FRONTEND_BASE_URL:-https://massivemarketmanager.de}
     ports: [ "127.0.0.1:${APP_PORT:-9000}:9000" ]
@@ -143,14 +219,15 @@ services:
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       vault: { condition: service_healthy }
     environment:
       SPRING_APPLICATION_NAME: MassiveMarketManager
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:?set POSTGRES_USER in .env}
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      SPRING_JPA_HIBERNATE_DDL_AUTO: ${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
+      # Runtime role: data access only. Migrations are applied by the migrate service.
+      SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
+      SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       SERVER_PORT: 9000
       TZ: ${TZ:-UTC}
       SPRING_CONFIG_IMPORT: "vault://"
@@ -178,3 +255,8 @@ networks:
   backend_mmm_net:
     name: backend_mmm_net
     driver: bridge
+  # PostgreSQL and the migrate service only; internal: no route to the internet
+  db_migrate:
+    name: mmm_db_migrate
+    driver: bridge
+    internal: true
