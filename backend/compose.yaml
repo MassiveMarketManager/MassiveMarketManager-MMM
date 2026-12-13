@@ -80,24 +80,33 @@ services:
   # No restart policy for vault-dev and app-dev: dev-mode Vault keeps its data in memory, so after a
   # restart it is empty and vault-seed does not run again. Start the dev stack again with `up` instead.
   vault-dev:
-    image: hashicorp/vault:1.15
+    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     container_name: mmm_vault_dev
     profiles: ["dev"]
+    # -dev-no-store-token: the root token is not written to a file in the container
+    command: ["server", "-dev", "-dev-no-store-token"]
     environment:
       VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_TOKEN:?set VAULT_TOKEN in .env}
       VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
       VAULT_ADDR: http://127.0.0.1:8200
-    cap_add: [IPC_LOCK]
+    # The image runs as the unprivileged vault user and needs no capabilities (IPC_LOCK is not
+    # required since Vault 2.0.2). Read-only root filesystem: nothing can be written to the
+    # container's config or plugin locations. The image's VOLUME paths become tmpfs mounts, which
+    # Docker mounts noexec, instead of anonymous volumes.
+    read_only: true
+    tmpfs: [ /vault/file, /vault/logs ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
     healthcheck:
       test: ["CMD-SHELL", "vault status >/dev/null 2>&1 || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 30
       start_period: 10s
-    networks: [backend_mmm_net]
+    networks: [ vault_net ]
 
   vault-seed:
-    image: hashicorp/vault:1.15
+    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     container_name: mmm_vault_seed
     profiles: [ "dev" ]
     depends_on:
@@ -118,8 +127,12 @@ services:
         fi;
         printf %s "$$APP_MASTER_KEY_B64" | vault kv put secret/app APP_MASTER_KEY_B64=-;
       '
+    read_only: true
+    tmpfs: [ /vault/file, /vault/logs ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
     restart: "no"
-    networks: [ "backend_mmm_net" ]
+    networks: [ vault_net ]
 
   # Catches all mail of the dev backend; nothing is relayed outside. Web UI: http://127.0.0.1:8025
   mailpit:
@@ -186,21 +199,30 @@ services:
       timeout: 5s
       retries: 5
       start_period: 120s
-    networks: [ "backend_mmm_net" ]
+    networks: [ "backend_mmm_net", vault_net ]
 
   # -------- PROD --------
   vault:
-    image: hashicorp/vault:1.15
+    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     container_name: mmm_vault
     profiles: ["prod"]
     restart: unless-stopped
-    command: ["server", "-config=/vault/config/server.hcl"]
+    # The image entrypoint adds -config=/vault/config itself; naming server.hcl again would load
+    # the configuration twice and fail on the duplicate listener.
+    command: ["server"]
     environment:
       VAULT_ADDR: http://127.0.0.1:8200
       TZ: ${TZ:-UTC}
-    cap_add: [IPC_LOCK]
+    # Same as vault-dev: unprivileged user, no capabilities, read-only root filesystem.
+    # Only the raft storage volume is writable; the configuration is mounted read-only.
+    # Raft lives in /vault/file: that directory exists in the image and belongs to the vault user,
+    # so a new volume inherits that owner (a volume on /vault/data would be owned by root).
+    read_only: true
+    tmpfs: [ /vault/logs ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
     volumes:
-      - vault_data:/vault/data
+      - vault_data:/vault/file
       - ./ops/vault/config:/vault/config:ro
     healthcheck:
       test: ["CMD-SHELL", "vault status >/dev/null 2>&1 || exit 1"]
@@ -208,7 +230,7 @@ services:
       timeout: 3s
       retries: 30
       start_period: 15s
-    networks: [backend_mmm_net]
+    networks: [ vault_net ]
 
   app:
     build:
@@ -245,7 +267,7 @@ services:
       APP_FRONTEND_BASE_URL: ${APP_FRONTEND_BASE_URL:-https://massivemarketmanager.de}
     ports: ["127.0.0.1:${APP_PORT:-9000}:9000"]
     healthcheck: *app-healthcheck
-    networks: [backend_mmm_net]
+    networks: [ backend_mmm_net, vault_net ]
 
 volumes:
   mmm_pgdata:
@@ -258,5 +280,11 @@ networks:
   # PostgreSQL and the migrate service only; internal: no route to the internet
   db_migrate:
     name: mmm_db_migrate
+    driver: bridge
+    internal: true
+  # Vault and the backend (plus vault-seed in dev) only; internal: Vault has no route to the
+  # internet, so even a token holder cannot make it send anything out (e.g. a socket audit device).
+  vault_net:
+    name: mmm_vault_net
     driver: bridge
     internal: true
