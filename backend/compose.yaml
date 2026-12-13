@@ -83,7 +83,8 @@ services:
     image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     container_name: mmm_vault_dev
     profiles: ["dev"]
-    # -dev-no-store-token: the root token is not written to a file in the container
+    # -dev-no-store-token: the root token is not written to a file in the container. It is still
+    # visible in the process arguments and the container log: acceptable for the local dev Vault only.
     command: ["server", "-dev", "-dev-no-store-token"]
     environment:
       VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_TOKEN:?set VAULT_TOKEN in .env}
@@ -94,9 +95,15 @@ services:
     # container's config or plugin locations. The image's VOLUME paths become tmpfs mounts, which
     # Docker mounts noexec, instead of anonymous volumes.
     read_only: true
-    tmpfs: [ /vault/file, /vault/logs ]
+    tmpfs: [ "/vault/file:size=16m", "/vault/logs:size=16m" ]
     cap_drop: [ ALL ]
     security_opt: [ "no-new-privileges:true" ]
+    # memswap_limit = mem_limit: the container cannot swap, so keys are never written to the host's
+    # swap (mlock is disabled). No core dumps, also for processes started with docker exec.
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
+    ulimits: { core: 0 }
     healthcheck:
       test: ["CMD-SHELL", "vault status >/dev/null 2>&1 || exit 1"]
       interval: 5s
@@ -128,7 +135,7 @@ services:
         printf %s "$$APP_MASTER_KEY_B64" | vault kv put secret/app APP_MASTER_KEY_B64=-;
       '
     read_only: true
-    tmpfs: [ /vault/file, /vault/logs ]
+    tmpfs: [ "/vault/file:size=16m", "/vault/logs:size=16m" ]
     cap_drop: [ ALL ]
     security_opt: [ "no-new-privileges:true" ]
     restart: "no"
@@ -217,10 +224,17 @@ services:
     # Only the raft storage volume is writable; the configuration is mounted read-only.
     # Raft lives in /vault/file: that directory exists in the image and belongs to the vault user,
     # so a new volume inherits that owner (a volume on /vault/data would be owned by root).
+    # Raft snapshot restore writes a temporary file to /tmp, hence a writable (noexec) tmpfs there;
+    # its size counts against mem_limit and must hold a snapshot.
     read_only: true
-    tmpfs: [ /vault/logs ]
+    tmpfs: [ "/vault/logs:size=16m", "/tmp:size=128m,mode=1777" ]
     cap_drop: [ ALL ]
     security_opt: [ "no-new-privileges:true" ]
+    # Same reasons as vault-dev: no swap for key material, no core dumps, bounded processes.
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
+    ulimits: { core: 0 }
     volumes:
       - vault_data:/vault/file
       - ./ops/vault/config:/vault/config:ro
@@ -282,8 +296,10 @@ networks:
     name: mmm_db_migrate
     driver: bridge
     internal: true
-  # Vault and the backend (plus vault-seed in dev) only; internal: Vault has no route to the
-  # internet, so even a token holder cannot make it send anything out (e.g. a socket audit device).
+  # Vault and the backend (plus vault-seed in dev) only; internal: Vault itself has no route to the
+  # internet, so a token holder cannot make Vault send anything out (e.g. a socket audit device).
+  # Requires Docker >= 26.0: older versions forwarded DNS from internal networks (CVE-2024-29018).
+  # A compromised backend still has internet access; that is limited separately.
   vault_net:
     name: mmm_vault_net
     driver: bridge
