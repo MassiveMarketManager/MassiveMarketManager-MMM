@@ -50,7 +50,7 @@ services:
   # No restart policy for vault-dev and app-dev: dev-mode Vault keeps its data in memory, so after a
   # restart it is empty and vault-seed does not run again. Start the dev stack again with `up` instead.
   vault-dev:
-    image: hashicorp/vault:1.15
+    image: hashicorp/vault:2.2
     container_name: mmm_vault_dev
     profiles: ["dev"]
     environment:
@@ -67,7 +67,7 @@ services:
     networks: [backend_mmm_net]
 
   vault-seed:
-    image: hashicorp/vault:1.15
+    image: hashicorp/vault:2.2
     container_name: mmm_vault_seed
     profiles: [ "dev" ]
     depends_on:
@@ -161,7 +161,7 @@ services:
 
   # -------- PROD --------
   vault:
-    image: hashicorp/vault:1.15
+    image: hashicorp/vault:2.2
     container_name: mmm_vault
     profiles: ["prod"]
     restart: unless-stopped
