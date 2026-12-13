@@ -21,6 +21,16 @@ updates:
     open-pull-requests-limit: 3
     commit-message: { prefix: "chore(deps-docker)" }
 
+  # Images in compose.yaml are pinned by tag and digest; Dependabot keeps the pins up to date.
+  # A release is proposed only after it has been out for three days.
+  - package-ecosystem: "docker-compose"
+    directory: "/backend"
+    schedule: { interval: "weekly" }
+    target-branch: "feature/backend"
+    open-pull-requests-limit: 3
+    cooldown: { default-days: 3 }
+    commit-message: { prefix: "chore(deps-docker)" }
+
   - package-ecosystem: "npm"
     directory: "/ml/market-lab"
     schedule: { interval: "weekly" }
