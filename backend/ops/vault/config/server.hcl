@@ -1,6 +1,6 @@
 ui = true
 storage "raft" {
-  path    = "/vault/data"
+  path    = "/vault/file"
   node_id = "vault-1"
 }
 
@@ -11,4 +11,4 @@ listener "tcp" {
 
 api_addr     = "http://vault:8200"
 cluster_addr = "http://vault:8201"
-disable_mlock = true     # чтобы не ловить варнинги в контейнере
+disable_mlock = true     # required for raft storage since Vault 1.20; the container has no IPC_LOCK
