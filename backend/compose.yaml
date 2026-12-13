@@ -45,6 +45,36 @@ services:
       retries: 5
     networks:
       - backend_mmm_net
+      - db_migrate
+
+  # Applies the Flyway migrations as the schema owner, then exits; the application starts only after
+  # it has succeeded and never gets the owner credentials. Its only network is internal: no internet.
+  migrate:
+    build:
+      context: .
+      target: migrate
+    container_name: mmm_migrate
+    depends_on:
+      postgres: { condition: service_healthy }
+    command: ["migrate"]
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+      FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+      FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+      # afterMigrate.sql revokes the application role's access to flyway_schema_history
+      FLYWAY_PLACEHOLDERS_APP_ROLE: ${DB_APP_USER:?set DB_APP_USER in .env}
+      FLYWAY_CLEAN_DISABLED: "true"
+      FLYWAY_VALIDATE_MIGRATION_NAMING: "true"
+      FLYWAY_REPORT_ENABLED: "false"
+      REDGATE_DISABLE_TELEMETRY: "true"
+      TZ: ${TZ:-UTC}
+    read_only: true
+    tmpfs: [ /tmp ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
+    restart: "no"
+    networks: [ db_migrate ]
 
   # -------- DEV (never started by the prod profile) --------
   # No restart policy for vault-dev and app-dev: dev-mode Vault keeps its data in memory, so after a
@@ -118,6 +148,7 @@ services:
     profiles: ["dev"]
     depends_on:
       postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       vault-dev: { condition: service_healthy }
       vault-seed: { condition: service_completed_successfully }
       mailpit: { condition: service_healthy }
@@ -125,11 +156,9 @@ services:
       SPRING_APPLICATION_NAME: MassiveMarketManager
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-      # Runtime role: data access only. Flyway migrates with the schema owner role.
+      # Runtime role: data access only. Migrations are applied by the migrate service.
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
-      SPRING_FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
-      SPRING_FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
       SERVER_PORT: 9000
       TZ: ${TZ:-UTC}
       # Spring Cloud Vault
@@ -190,16 +219,15 @@ services:
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
       vault: { condition: service_healthy }
     environment:
       SPRING_APPLICATION_NAME: MassiveMarketManager
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-      # Runtime role: data access only. Flyway migrates with the schema owner role.
+      # Runtime role: data access only. Migrations are applied by the migrate service.
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
-      SPRING_FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
-      SPRING_FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
       SERVER_PORT: 9000
       TZ: ${TZ:-UTC}
       SPRING_CONFIG_IMPORT: "vault://"
@@ -227,3 +255,8 @@ networks:
   backend_mmm_net:
     name: backend_mmm_net
     driver: bridge
+  # PostgreSQL and the migrate service only; internal: no route to the internet
+  db_migrate:
+    name: mmm_db_migrate
+    driver: bridge
+    internal: true

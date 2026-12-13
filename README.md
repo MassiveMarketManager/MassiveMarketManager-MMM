@@ -60,11 +60,13 @@ This architecture allows MMM to operate as a scalable, modular DeFi instrument c
      Take the `token` from the verification link and call `POST /api/auth/verify?token=…`.
    - Database: not published on the host; use `docker exec -it mmm_postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB>`
      (asks for `POSTGRES_PASSWORD`). The application connects as `DB_APP_USER` (data access only),
-     Flyway as `DB_OWNER_USER`; the superuser cannot log in over the network.
+     the `migrate` service as `DB_OWNER_USER`; the superuser cannot log in over the network.
    - Frontend: see [`frontend/README.md`](frontend/README.md)
 
 The database schema is created and changed only by Flyway migrations in
-`backend/src/main/resources/db/migration`; Hibernate only validates it.
+`backend/src/main/resources/db/migration`. The one-shot `migrate` service applies them and exits
+before the backend starts; if a migration fails, the backend is not started (`docker compose logs
+migrate` shows why). The backend itself has no DDL rights; Hibernate only validates the schema.
 
 The database roles are created by `backend/ops/db/init` only when the data volume is empty. A local
 database created before the separate roles (or before Flyway) were introduced therefore has neither
