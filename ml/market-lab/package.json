@@ -12,7 +12,7 @@
   "description": "",
   "dependencies": {
     "dotenv": "^18.0.10",
-    "graphql": "^16.15.0",
+    "graphql": "^17.1.0",
     "graphql-request": "^7.4.0",
     "onnxruntime-node": "^1.31.1",
     "technicalindicators": "^3.1.0"
