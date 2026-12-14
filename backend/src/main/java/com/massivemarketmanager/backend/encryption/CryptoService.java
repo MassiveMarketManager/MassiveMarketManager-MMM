@@ -1,5 +1,6 @@
 package com.massivemarketmanager.backend.encryption;
 
+import com.massivemarketmanager.backend.config.Secrets;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -24,9 +25,8 @@ public class CryptoService {
 
     @PostConstruct
     void init() {
-        byte[] key = Base64.getDecoder().decode(masterKeyB64);
-        if (key.length != 32) throw new IllegalStateException("APP_MASTER_KEY_B64 must be 32 bytes");
-        this.masterKey = key;
+        this.masterKey = Secrets.decodeExactly("APP_MASTER_KEY_B64", masterKeyB64, 32);
+        this.masterKeyB64 = null; // only the decoded key is needed from here on
     }
 
     public String encryptHexPrivKey(String hex64) {
