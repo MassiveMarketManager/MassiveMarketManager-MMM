@@ -43,6 +43,7 @@ public class TokenServiceImpl implements TokenService {
   @PostConstruct
   void init() {
     signingKey = Keys.hmacShaKeyFor(Secrets.decodeAtLeast("JWT_SECRET", jwtSecretB64, 32));
+    jwtSecretB64 = null; // only the key is needed from here on
   }
 
   private SecretKey key() {

@@ -26,6 +26,7 @@ public class CryptoService {
     @PostConstruct
     void init() {
         this.masterKey = Secrets.decodeExactly("APP_MASTER_KEY_B64", masterKeyB64, 32);
+        this.masterKeyB64 = null; // only the decoded key is needed from here on
     }
 
     public String encryptHexPrivKey(String hex64) {
