@@ -1,9 +1,11 @@
 // TokenServiceImpl.java
 package com.massivemarketmanager.backend.auth;
 
+import com.massivemarketmanager.backend.config.Secrets;
 import com.massivemarketmanager.backend.user.User;
 import io.jsonwebtoken.*;
 import io.jsonwebtoken.security.Keys;
+import jakarta.annotation.PostConstruct;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,8 +29,9 @@ public class TokenServiceImpl implements TokenService {
 
   private final RefreshTokenRepository refreshRepo;
 
-  @Value("${security.jwt.secret}")          // минимум 256 бит (32 байта) base64url
+  @Value("${security.jwt.secret}")          // JWT_SECRET: base64url, at least 32 bytes
   private String jwtSecretB64;
+  private SecretKey signingKey;
   @Value("${security.jwt.issuer:mmm}")
   private String issuer;
   @Value("${security.jwt.access-ttl-seconds:900}") // 15 мин
@@ -36,9 +39,15 @@ public class TokenServiceImpl implements TokenService {
   @Value("${security.jwt.refresh-ttl-days:30}")    // 30 дней
   private long refreshTtlDays;
 
+  /** Checks the secret at startup, before any request is served, instead of on the first token. */
+  @PostConstruct
+  void init() {
+    signingKey = Keys.hmacShaKeyFor(Secrets.decodeAtLeast("JWT_SECRET", jwtSecretB64, 32));
+    jwtSecretB64 = null; // only the key is needed from here on
+  }
+
   private SecretKey key() {
-    byte[] bytes = Base64.getUrlDecoder().decode(jwtSecretB64);
-    return Keys.hmacShaKeyFor(bytes);
+    return signingKey;
   }
 
   @Override
