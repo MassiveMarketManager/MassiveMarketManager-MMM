@@ -7,7 +7,6 @@ import com.massivemarketmanager.backend.config.InvalidSecretException;
 import com.massivemarketmanager.backend.user.User;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
-import io.jsonwebtoken.security.MacAlgorithm;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
@@ -57,40 +56,47 @@ class TokenServiceImplTest {
     String token = service.createAccessToken(user).token();
 
     assertThat(service.validateAccessToken(token)).isTrue();
-    assertThat(service.getUserIdFromAccess(token)).isEqualTo(42L);
+    assertThat(service.userIdFromAccessToken(token)).contains(42L);
   }
 
   @Test
-  void onlyHs256TokensWithTheConfiguredIssuerAreAccepted() {
+  void onlyHs256AccessTokensOfThisApiAreAccepted() {
     String secret = randomBase64Url(64); // long enough for HS256, HS384 and HS512
     var service = serviceWithSecret(secret);
     service.init();
     SecretKey key = Keys.hmacShaKeyFor(Base64.getUrlDecoder().decode(secret));
-    Instant now = Instant.now();
+    Date inAMinute = Date.from(Instant.now().plusSeconds(60));
 
-    String hs256 = token(key, Jwts.SIG.HS256, "mmm", now.plusSeconds(60));
-    String hs384 = token(key, Jwts.SIG.HS384, "mmm", now.plusSeconds(60));
-    String hs512 = token(key, Jwts.SIG.HS512, "mmm", now.plusSeconds(60));
-    String otherIssuer = token(key, Jwts.SIG.HS256, "someone-else", now.plusSeconds(60));
-    String noIssuer = Jwts.builder().subject("7").expiration(Date.from(now.plusSeconds(60)))
-        .signWith(key, Jwts.SIG.HS256).compact();
-    String expired = token(key, Jwts.SIG.HS256, "mmm", now.minusSeconds(1));
-    String unsigned = Jwts.builder().subject("7").issuer("mmm")
-        .expiration(Date.from(now.plusSeconds(60))).compact();
+    String valid = base(key).compact();
+    assertThat(service.validateAccessToken(valid)).isTrue();
+    assertThat(service.userIdFromAccessToken(valid)).contains(7L);
 
-    assertThat(service.validateAccessToken(hs256)).isTrue();
-    assertThat(service.validateAccessToken(hs384)).isFalse();
-    assertThat(service.validateAccessToken(hs512)).isFalse();
-    assertThat(service.validateAccessToken(otherIssuer)).isFalse();
-    assertThat(service.validateAccessToken(noIssuer)).isFalse();
-    assertThat(service.validateAccessToken(expired)).isFalse();
-    assertThat(service.validateAccessToken(unsigned)).isFalse();
-    assertThat(service.validateAccessToken("not.a.jwt")).isFalse();
+    var rejected = java.util.Map.of(
+        "HS384", base(key).signWith(key, Jwts.SIG.HS384).compact(),
+        "HS512", base(key).signWith(key, Jwts.SIG.HS512).compact(),
+        "other issuer", base(key).issuer("someone-else").compact(),
+        "no issuer", base(key).issuer(null).compact(),
+        "other audience", base(key).audience().single("another-service").compact(),
+        "no expiry", base(key).expiration(null).compact(),
+        "expired", base(key).expiration(Date.from(Instant.now().minusSeconds(1))).compact(),
+        "unsigned", Jwts.builder().subject("7").issuer("mmm").audience().add("mmm-api").and()
+            .expiration(inAMinute).compact(),
+        "non-numeric subject", base(key).subject("admin").compact(),
+        "garbage", "not.a.jwt");
+    rejected.forEach((label, token) -> {
+      assertThat(service.validateAccessToken(token)).as(label).isFalse();
+      assertThat(service.userIdFromAccessToken(token)).as(label).isEmpty();
+    });
+    assertThat(service.validateAccessToken(
+        Jwts.builder().subject("7").issuer("mmm").expiration(inAMinute)
+            .signWith(key, Jwts.SIG.HS256).compact())).as("no audience").isFalse();
   }
 
-  private static String token(SecretKey key, MacAlgorithm alg, String issuer, Instant expiresAt) {
-    return Jwts.builder().subject("7").issuer(issuer).expiration(Date.from(expiresAt))
-        .signWith(key, alg).compact();
+  /** A valid access token for {@code key}; tests change one property at a time. */
+  private static io.jsonwebtoken.JwtBuilder base(SecretKey key) {
+    return Jwts.builder().subject("7").issuer("mmm").audience().add("mmm-api").and()
+        .expiration(Date.from(Instant.now().plusSeconds(60)))
+        .signWith(key, Jwts.SIG.HS256);
   }
 
   @Test

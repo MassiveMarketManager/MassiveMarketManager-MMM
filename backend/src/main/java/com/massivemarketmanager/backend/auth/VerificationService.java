@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import static com.massivemarketmanager.backend.user.AccountStatus.ACTIVE;
+import static com.massivemarketmanager.backend.user.AccountStatus.PENDING;
 
 @Service
 @RequiredArgsConstructor
@@ -32,6 +33,8 @@ public class VerificationService {
         var t = repo.findByToken(token).orElseThrow(() -> new AuthException("INVALID_TOKEN"));
         if (t.isUsed() || t.getExpiresAt().isBefore(Instant.now())) throw new AuthException("TOKEN_EXPIRED");
         var u = t.getUser();
+        // Only a pending account is activated: a still valid link must not lift a block or undo a deletion.
+        if (u.getAccountStatus() != PENDING) throw new AuthException("INVALID_TOKEN");
         u.setAccountStatus(ACTIVE);
         t.setUsed(true);
         t.setUsedAt(Instant.now());

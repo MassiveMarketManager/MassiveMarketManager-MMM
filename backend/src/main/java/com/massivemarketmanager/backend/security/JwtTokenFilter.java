@@ -44,13 +44,10 @@ public class JwtTokenFilter extends OncePerRequestFilter {
 
         String jwt = header.substring(BEARER_PREFIX.length());
 
-        if (!tokenService.validateAccessToken(jwt)) {
-            filterChain.doFilter(request, response);
-            return;
-        }
-
-        Long userId = tokenService.getUserIdFromAccess(jwt);
-        User user = userRepository.findById(userId).orElse(null);
+        // Validated and read in one step: a token that expires in between cannot cause an error.
+        User user = tokenService.userIdFromAccessToken(jwt)
+                .flatMap(userRepository::findById)
+                .orElse(null);
 
         // Only active accounts: a token issued before the account was blocked or deleted must stop
         // working at once, not when it expires.
