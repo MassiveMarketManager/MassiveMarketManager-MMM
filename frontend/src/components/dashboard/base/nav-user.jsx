@@ -34,23 +34,13 @@ import { useNavigate } from "react-router-dom"
 export function NavUser({ user }) {
   const { isMobile } = useSidebar()
 
-  const { theme, setTheme } = useTheme()
+  const { resolvedTheme, toggleTheme } = useTheme()
   const { logout } = useAuth()
   const navigate = useNavigate()
 
   const handleLogout = () => {
     logout()
     navigate("/auth/sign-in", { replace: true })
-  }
-
-  const toggleTheme = () => {
-    if (theme === "light") setTheme("dark")
-    else if (theme === "dark") setTheme("light")
-    else {
-      // если "system" — определяем текущую системную и делаем наоборот
-      const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches
-      setTheme(systemDark ? "light" : "dark")
-    }
   }
 
   return (
@@ -89,7 +79,7 @@ export function NavUser({ user }) {
                 Account
               </DropdownMenuItem>
               <DropdownMenuItem onClick={toggleTheme}>
-                {theme === "dark" ? (
+                {resolvedTheme === "dark" ? (
                   <><IconSun />Light Mode</>
                 ) : (
                   <><IconMoon />Dark Mode</>
