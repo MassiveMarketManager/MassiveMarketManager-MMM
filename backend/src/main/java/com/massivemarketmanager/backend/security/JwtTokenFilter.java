@@ -1,6 +1,7 @@
 package com.massivemarketmanager.backend.security;
 
 import com.massivemarketmanager.backend.auth.TokenService;
+import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserRepository;
 import jakarta.servlet.FilterChain;
@@ -51,7 +52,9 @@ public class JwtTokenFilter extends OncePerRequestFilter {
         Long userId = tokenService.getUserIdFromAccess(jwt);
         User user = userRepository.findById(userId).orElse(null);
 
-        if (user == null) {
+        // Only active accounts: a token issued before the account was blocked or deleted must stop
+        // working at once, not when it expires.
+        if (user == null || user.getAccountStatus() != AccountStatus.ACTIVE) {
             filterChain.doFilter(request, response);
             return;
         }

@@ -197,6 +197,9 @@ services:
       SPRING_MAIL_PASSWORD: ""
       SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH: "false"
       SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE: "false"
+      # API docs only in dev; off by default (application.properties), so never in prod
+      SPRINGDOC_API_DOCS_ENABLED: "true"
+      SPRINGDOC_SWAGGER_UI_ENABLED: "true"
       APP_MAIL_FROM: ${APP_MAIL_FROM:-no-reply@massivemarketmanager.de}
       APP_FRONTEND_BASE_URL: ${APP_FRONTEND_BASE_URL:-https://massivemarketmanager.de}
     ports: [ "127.0.0.1:${APP_PORT:-9000}:9000" ]

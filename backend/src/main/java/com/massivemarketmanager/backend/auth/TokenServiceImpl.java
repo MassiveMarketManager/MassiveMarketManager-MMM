@@ -95,7 +95,7 @@ public class TokenServiceImpl implements TokenService {
   @Override
   public boolean validateAccessToken(String token) {
     try {
-      Jwts.parser().verifyWith(key()).build().parseSignedClaims(token);
+      parse(token);
       return true;
     } catch (JwtException | IllegalArgumentException e) {
       return false;
@@ -104,8 +104,23 @@ public class TokenServiceImpl implements TokenService {
 
   @Override
   public Long getUserIdFromAccess(String token) {
-    var claims = Jwts.parser().verifyWith(key()).build().parseSignedClaims(token).getPayload();
-    return Long.parseLong(claims.getSubject());
+    return Long.parseLong(parse(token).getSubject());
+  }
+
+  /**
+   * Verifies signature, expiry and issuer, and accepts only HS256: the key is long enough for
+   * HS384/HS512 too, and jjwt would otherwise accept any of them.
+   */
+  private Claims parse(String token) {
+    Jws<Claims> jws = Jwts.parser()
+        .verifyWith(key())
+        .requireIssuer(issuer)
+        .build()
+        .parseSignedClaims(token);
+    if (!Jwts.SIG.HS256.getId().equals(jws.getHeader().getAlgorithm())) {
+      throw new UnsupportedJwtException("Only HS256 access tokens are accepted");
+    }
+    return jws.getPayload();
   }
 
   @Override
