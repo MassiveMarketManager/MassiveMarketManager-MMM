@@ -123,6 +123,12 @@
       <artifactId>spring-boot-data-jpa-test</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- @WebMvcTest lives in its own module since Spring Boot 4 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-webmvc-test</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- https://mvnrepository.com/artifact/io.jsonwebtoken/jjwt-api -->
     <dependency>
       <groupId>io.jsonwebtoken</groupId>
