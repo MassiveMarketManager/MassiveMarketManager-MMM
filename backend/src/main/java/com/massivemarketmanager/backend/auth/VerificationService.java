@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Service;
 import static com.massivemarketmanager.backend.user.AccountStatus.ACTIVE;
 import static com.massivemarketmanager.backend.user.AccountStatus.PENDING;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class VerificationService {
@@ -21,9 +23,16 @@ public class VerificationService {
 
   /**
    * Live sign-up attempts per address. Beyond this no new attempt is created (the caller still
-   * gets the same answer). Existing attempts are never evicted: an attacker who keeps signing up
-   * someone else's address cannot invalidate the owner's link, only delay a new one until the
-   * attacker's own attempts expire.
+   * gets the same answer), and existing attempts are never evicted, so nobody can invalidate a
+   * link the owner already has.
+   *
+   * <p>Accepted risk (decided in #102): someone who knows an address that is not registered yet can
+   * keep it at the cap by signing it up again every {@link #TOKEN_LIFETIME}; for as long as they
+   * keep doing so, the owner cannot start a registration. No takeover and no data loss. Any
+   * per-address limit can be used this way, and no limit would allow flooding the inbox; evicting
+   * old attempts instead would let three requests kill the owner's link. Reaching the cap is logged
+   * so that repeated hits on one account can be detected; protection against automated sign-ups
+   * is part of the throttling work.
    */
   static final int MAX_LIVE_ATTEMPTS = 3;
 
@@ -39,6 +48,8 @@ public class VerificationService {
   public Optional<String> issueToken(User user, String passwordHash) {
     Instant now = Instant.now();
     if (repo.countLive(user, now) >= MAX_LIVE_ATTEMPTS) {
+      // Signal for detecting a targeted lockout; the user id, never the address.
+      log.warn("Sign-up attempt limit reached for user id {}: no new verification mail", user.getId());
       return Optional.empty();
     }
     String token = SecureTokens.generate();

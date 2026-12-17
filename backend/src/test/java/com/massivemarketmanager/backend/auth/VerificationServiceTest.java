@@ -15,9 +15,12 @@ import jakarta.security.auth.message.AuthException;
 import java.time.Instant;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
@@ -117,12 +120,17 @@ class VerificationServiceTest {
 
   /** Beyond the cap no attempt is created, and none of the existing ones is evicted. */
   @Test
-  void noNewAttemptWhenTheAddressHasTheMaximumOfLiveAttempts() {
+  @ExtendWith(OutputCaptureExtension.class)
+  void noNewAttemptWhenTheAddressHasTheMaximumOfLiveAttempts(CapturedOutput output) {
     var user = User.builder().id(1L).email("alice@example.com").passwordHash(UNUSABLE).build();
     when(repo.countLive(eq(user), any())).thenReturn((long) VerificationService.MAX_LIVE_ATTEMPTS);
 
     assertThat(service.issueToken(user, "hash")).isEmpty();
     verify(repo, never()).save(any());
     verify(repo, never()).deleteOtherAttempts(any(), any());
+    // Logged for lockout detection: the user id, never the address.
+    assertThat(output.getAll())
+        .contains("Sign-up attempt limit reached for user id 1")
+        .doesNotContain("alice@example.com");
   }
 }
