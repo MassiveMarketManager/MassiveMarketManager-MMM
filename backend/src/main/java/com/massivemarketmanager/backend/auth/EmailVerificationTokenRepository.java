@@ -10,8 +10,10 @@ import java.time.Instant;
 import java.util.Optional;
 
 public interface EmailVerificationTokenRepository extends JpaRepository<EmailVerificationToken, Long> {
-    Optional<EmailVerificationToken> findByToken(String token);
-    @Modifying
-    @Query("delete from EmailVerificationToken t where t.user = :user or t.expiresAt < :now")
-    void cleanupForUser(@Param("user") User user, @Param("now") Instant now);
+
+  Optional<EmailVerificationToken> findByTokenHash(String tokenHash);
+
+  @Modifying
+  @Query("delete from EmailVerificationToken t where t.user = :user or t.expiresAt < :now")
+  void cleanupForUser(@Param("user") User user, @Param("now") Instant now);
 }

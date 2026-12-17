@@ -11,10 +11,14 @@ import java.util.Map;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    @ExceptionHandler(AuthException.class)
-    public ResponseEntity<Map<String, String>> handleAuth(AuthException ex) {
-        return ResponseEntity
-                .status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("error", ex.getMessage()));
-    }
+  @ExceptionHandler(AuthException.class)
+  public ResponseEntity<Map<String, String>> handleAuth(AuthException ex) {
+    // Wrong e-mail or password is "not authenticated"; the other codes are client errors.
+    HttpStatus status = "INVALID_CREDENTIALS".equals(ex.getMessage())
+        ? HttpStatus.UNAUTHORIZED
+        : HttpStatus.BAD_REQUEST;
+    return ResponseEntity
+        .status(status)
+        .body(Map.of("error", ex.getMessage()));
+  }
 }

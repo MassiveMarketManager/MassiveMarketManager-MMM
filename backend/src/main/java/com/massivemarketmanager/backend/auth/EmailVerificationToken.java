@@ -21,8 +21,9 @@ public class EmailVerificationToken {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true, length = 128)
-    private String token;
+    /** SHA-256 (hex) of the token sent by mail; the token itself is never stored. */
+    @Column(name = "token", nullable = false, unique = true, length = 128)
+    private String tokenHash;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "user_id")

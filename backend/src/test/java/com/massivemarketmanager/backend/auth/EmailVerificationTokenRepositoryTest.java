@@ -28,7 +28,7 @@ class EmailVerificationTokenRepositoryTest {
         .build());
     var savedToken = entityManager.persist(
         EmailVerificationToken.builder()
-            .token("token")
+            .tokenHash("token")
             .user(testUser)
             .expiresAt(NOW.plusSeconds(360))
             .build()
@@ -36,7 +36,7 @@ class EmailVerificationTokenRepositoryTest {
     entityManager.flush();
     entityManager.clear();
 
-    var foundToken = underTest.findByToken(savedToken.getToken());
+    var foundToken = underTest.findByTokenHash(savedToken.getTokenHash());
     assertThat(foundToken).isPresent();
     assertThat(foundToken.get())
         .usingRecursiveComparison()
@@ -53,7 +53,7 @@ class EmailVerificationTokenRepositoryTest {
         .build());
     entityManager.persist(
         EmailVerificationToken.builder()
-            .token("token2")
+            .tokenHash("token2")
             .user(testUser)
             .expiresAt(NOW.plusSeconds(360))
             .build()
@@ -61,7 +61,7 @@ class EmailVerificationTokenRepositoryTest {
     entityManager.flush();
     entityManager.clear();
 
-    var foundToken = underTest.findByToken("token1");
+    var foundToken = underTest.findByTokenHash("token1");
     assertThat(foundToken).isEmpty();
   }
 }
