@@ -2,14 +2,17 @@ package com.massivemarketmanager.backend.auth;
 
 import com.massivemarketmanager.backend.auth.AuthMailEvents.SignUpAttemptOnExistingAccount;
 import com.massivemarketmanager.backend.auth.AuthMailEvents.VerificationMailRequested;
-import jakarta.annotation.PreDestroy;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ExecutorService;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -23,27 +26,52 @@ import org.springframework.transaction.event.TransactionalEventListener;
  *   <li>After commit: no mail for a registration that was rolled back, and a mail failure cannot
  *       roll back or fail the sign-up.</li>
  *   <li>Bounded: a flood of sign-ups cannot queue unlimited work; excess mails are dropped and
- *       logged. Limiting sign-ups per client and address is part of the throttling work.</li>
+ *       logged. On shutdown queued mails are still sent (up to a time limit).</li>
+ *   <li>Notices to existing accounts: at most one per address per {@link #NOTICE_INTERVAL}, so
+ *       repeated sign-ups cannot flood an owner's inbox. Verification mails are bounded by the
+ *       live attempts per address (VerificationService).</li>
  * </ul>
  * Log lines never contain the address or the token.
  */
 @Slf4j
 @Component
-class AuthMailListener {
+class AuthMailListener implements DisposableBean {
+
+  static final Duration NOTICE_INTERVAL = Duration.ofMinutes(15);
+  private static final int MAX_TRACKED_ADDRESSES = 10_000;
 
   private final MailService mailService;
-  private final ExecutorService executor;
+  private final Executor executor;
+  private final Clock clock;
+  /** SHA-256 of the address → time of the last notice; bounded, oldest entries dropped first. */
+  private final Map<String, Instant> lastNotice = new LinkedHashMap<>(16, 0.75f, false) {
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<String, Instant> eldest) {
+      return size() > MAX_TRACKED_ADDRESSES;
+    }
+  };
 
   @Autowired
   AuthMailListener(MailService mailService) {
-    this(mailService, new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
-        new ArrayBlockingQueue<>(100), Thread.ofPlatform().name("auth-mail-", 0).factory(),
-        new ThreadPoolExecutor.AbortPolicy()));
+    this(mailService, mailExecutor(), Clock.systemUTC());
   }
 
-  AuthMailListener(MailService mailService, ExecutorService executor) {
+  AuthMailListener(MailService mailService, Executor executor, Clock clock) {
     this.mailService = mailService;
     this.executor = executor;
+    this.clock = clock;
+  }
+
+  private static ThreadPoolTaskExecutor mailExecutor() {
+    var pool = new ThreadPoolTaskExecutor();
+    pool.setCorePoolSize(2);
+    pool.setMaxPoolSize(2);
+    pool.setQueueCapacity(100);
+    pool.setThreadNamePrefix("auth-mail-");
+    pool.setWaitForTasksToCompleteOnShutdown(true);
+    pool.setAwaitTerminationSeconds(30);
+    pool.initialize();
+    return pool;
   }
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -53,7 +81,23 @@ class AuthMailListener {
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   void onSignUpAttemptOnExistingAccount(SignUpAttemptOnExistingAccount event) {
+    if (!noticeAllowed(event.email())) {
+      log.info("Existing-account notice skipped: one was sent recently");
+      return;
+    }
     submit("existing-account notice", () -> mailService.sendSignUpAttemptNotice(event.email()));
+  }
+
+  private synchronized boolean noticeAllowed(String email) {
+    String key = SecureTokens.sha256Hex(email);
+    Instant now = clock.instant();
+    Instant last = lastNotice.get(key);
+    if (last != null && last.plus(NOTICE_INTERVAL).isAfter(now)) {
+      return false;
+    }
+    lastNotice.remove(key); // re-insert at the end, so the map drops the least recent first
+    lastNotice.put(key, now);
+    return true;
   }
 
   private void submit(String kind, MailTask task) {
@@ -65,14 +109,16 @@ class AuthMailListener {
           log.warn("Sending the {} e-mail failed: {}", kind, e.getClass().getSimpleName());
         }
       });
-    } catch (RejectedExecutionException e) {
+    } catch (RejectedExecutionException e) { // incl. Spring's TaskRejectedException
       log.warn("The {} e-mail was dropped: the mail queue is full", kind);
     }
   }
 
-  @PreDestroy
-  void shutdown() {
-    executor.shutdown();
+  @Override
+  public void destroy() {
+    if (executor instanceof ThreadPoolTaskExecutor pool) {
+      pool.shutdown(); // waits for queued mails, see mailExecutor()
+    }
   }
 
   @FunctionalInterface

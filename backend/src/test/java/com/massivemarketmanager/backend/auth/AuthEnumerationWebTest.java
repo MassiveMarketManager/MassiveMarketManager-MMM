@@ -2,7 +2,9 @@ package com.massivemarketmanager.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.massivemarketmanager.backend.config.PasswordConfig;
@@ -12,16 +14,24 @@ import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
+import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import org.hibernate.exception.ConstraintViolationException;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration;
 import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterAutoConfiguration;
 import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
@@ -29,21 +39,33 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * Sign-up and sign-in through the real controller, service, password encoder and error handler:
  * the HTTP response must be identical whether an address is unknown or belongs to an account in
- * any status. Only the database and the verification tokens are mocked.
+ * any status, also when the two are chained. The user table is an in-memory map, verification
+ * tokens are mocked.
  */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, PasswordConfig.class, AuthService.class, UserMapperImpl.class})
+@Import({SecurityConfig.class, PasswordConfig.class, AuthService.class, UserMapperImpl.class,
+    AuthEnumerationWebTest.NoTransactions.class})
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
 class AuthEnumerationWebTest {
 
+  @TestConfiguration
+  static class NoTransactions {
+    @Bean
+    TransactionOperations transactionOperations() {
+      return TransactionOperations.withoutTransaction();
+    }
+  }
+
   private static final String KNOWN = "known@example.com";
   private static final String UNKNOWN = "unknown@example.com";
-  private static final String PASSWORD = "the right password";
+  private static final String PASSWORD = "the owner's own password";
 
   @Autowired MockMvc mvc;
   @Autowired PasswordEncoder encoder;
@@ -53,17 +75,36 @@ class AuthEnumerationWebTest {
   @MockitoBean TokenService tokenService;
   @MockitoBean CurrentUserService currentUserService;
 
+  private final Map<String, User> table = new HashMap<>();
+
+  @BeforeEach
+  void inMemoryUsers() {
+    table.clear();
+    when(users.findByEmail(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
+    when(users.saveAndFlush(any())).thenAnswer(inv -> {
+      User u = inv.getArgument(0);
+      table.put(u.getEmail(), u);
+      return u;
+    });
+    when(verificationService.issueToken(any(), anyString())).thenReturn(Optional.of("token"));
+  }
+
   private void known(AccountStatus status) {
     var user = User.builder().id(1L).email(KNOWN).passwordHash(encoder.encode(PASSWORD)).build();
     user.setAccountStatus(status);
-    when(users.findByEmail(KNOWN)).thenReturn(Optional.of(user));
-    when(users.findByEmail(UNKNOWN)).thenReturn(Optional.empty());
+    table.put(KNOWN, user);
   }
 
+  /** Performs the request; sign-up answers asynchronously, so its result is dispatched. */
   private MockHttpServletResponse call(String path, String email, String password) throws Exception {
-    return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
+    MvcResult result = mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
             .content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
-        .andReturn().getResponse();
+        .andReturn();
+    if (result.getRequest().isAsyncStarted()) {
+      result.getAsyncResult(5_000);
+      result = mvc.perform(asyncDispatch(result)).andReturn();
+    }
+    return result.getResponse();
   }
 
   /** Status, body and headers that could differ between cases (Location, Content-Type). */
@@ -79,11 +120,29 @@ class AuthEnumerationWebTest {
       known(status);
       responses.add(status + " -> " + fingerprint(call("/api/auth/sign-up", KNOWN, "a new password")));
     }
-    known(AccountStatus.ACTIVE);
     String unknown = fingerprint(call("/api/auth/sign-up", UNKNOWN, "a new password"));
 
     assertThat(unknown).isEqualTo("202||null|null");
     assertThat(responses).allSatisfy(r -> assertThat(r).endsWith(" -> " + unknown));
+  }
+
+  /**
+   * The attacker signs an address up with a password of their choice and then signs in with it.
+   * That must not tell a new address from an existing one in any status.
+   */
+  @Test
+  void signUpThenSignInWithTheSamePasswordAnswersTheSameForEveryAddress() throws Exception {
+    String attackerPassword = "the attacker's password";
+    call("/api/auth/sign-up", UNKNOWN, attackerPassword);
+    String unknown = fingerprint(call("/api/auth/sign-in", UNKNOWN, attackerPassword));
+    assertThat(unknown).startsWith("401|{\"error\":\"INVALID_CREDENTIALS\"}");
+
+    for (AccountStatus status : AccountStatus.values()) {
+      known(status);
+      call("/api/auth/sign-up", KNOWN, attackerPassword);
+      assertThat(fingerprint(call("/api/auth/sign-in", KNOWN, attackerPassword)))
+          .as(status.name()).isEqualTo(unknown);
+    }
   }
 
   /** The response never comes earlier than the minimum duration, so timing cannot tell cases apart. */
@@ -94,21 +153,21 @@ class AuthEnumerationWebTest {
 
     call("/api/auth/sign-up", KNOWN, "a new password");
 
-    assertThat(java.time.Duration.ofNanos(System.nanoTime() - start)).isGreaterThanOrEqualTo(
-        java.time.Duration.ofMillis(250));
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThanOrEqualTo(Duration.ofMillis(250));
   }
 
   @Test
   void aLostSignUpRaceAnswersTheSameToo() throws Exception {
-    when(users.findByEmail(UNKNOWN)).thenReturn(Optional.empty());
-    when(users.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("ux_users_email"));
+    // doThrow: when(...) would call the in-memory answer with a null argument
+    org.mockito.Mockito.doThrow(new DataIntegrityViolationException("dup",
+        new ConstraintViolationException("dup", new SQLException(), "ux_users_email")))
+        .when(users).saveAndFlush(any());
 
     assertThat(fingerprint(call("/api/auth/sign-up", UNKNOWN, "a new password"))).isEqualTo("202||null|null");
   }
 
   @Test
   void signInWithoutTheRightPasswordAnswersTheSameForEveryAddress() throws Exception {
-    known(AccountStatus.ACTIVE);
     String unknown = fingerprint(call("/api/auth/sign-in", UNKNOWN, "some password"));
     assertThat(unknown).startsWith("401|{\"error\":\"INVALID_CREDENTIALS\"}");
 

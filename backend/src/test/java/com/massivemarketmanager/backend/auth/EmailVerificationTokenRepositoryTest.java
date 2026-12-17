@@ -29,6 +29,7 @@ class EmailVerificationTokenRepositoryTest {
     var savedToken = entityManager.persist(
         EmailVerificationToken.builder()
             .tokenHash("token")
+            .passwordHash("hash")
             .user(testUser)
             .expiresAt(NOW.plusSeconds(360))
             .build()
@@ -54,6 +55,7 @@ class EmailVerificationTokenRepositoryTest {
     entityManager.persist(
         EmailVerificationToken.builder()
             .tokenHash("token2")
+            .passwordHash("hash")
             .user(testUser)
             .expiresAt(NOW.plusSeconds(360))
             .build()

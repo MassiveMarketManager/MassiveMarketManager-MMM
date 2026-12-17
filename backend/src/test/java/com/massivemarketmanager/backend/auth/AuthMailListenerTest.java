@@ -2,16 +2,19 @@ package com.massivemarketmanager.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.massivemarketmanager.backend.auth.AuthMailEvents.SignUpAttemptOnExistingAccount;
 import com.massivemarketmanager.backend.auth.AuthMailEvents.VerificationMailRequested;
 import jakarta.mail.MessagingException;
-import java.util.concurrent.ExecutorService;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -22,21 +25,14 @@ import org.springframework.mail.MailSendException;
 @ExtendWith(OutputCaptureExtension.class)
 class AuthMailListenerTest {
 
-  private final MailService mail = mock(MailService.class);
+  private static final Executor DIRECT = Runnable::run; // runs on the calling thread
+  private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-17T12:00:00Z"), ZoneOffset.UTC);
 
-  /** Runs tasks on the calling thread, so the test sees their effect at once. */
-  private static ExecutorService direct() {
-    var executor = mock(ExecutorService.class);
-    org.mockito.Mockito.doAnswer(inv -> {
-      ((Runnable) inv.getArgument(0)).run();
-      return null;
-    }).when(executor).execute(any());
-    return executor;
-  }
+  private final MailService mail = mock(MailService.class);
 
   @Test
   void sendsTheMails() throws Exception {
-    var listener = new AuthMailListener(mail, direct());
+    var listener = new AuthMailListener(mail, DIRECT, CLOCK);
 
     listener.onVerificationMail(new VerificationMailRequested("alice@example.com", "tok"));
     listener.onSignUpAttemptOnExistingAccount(new SignUpAttemptOnExistingAccount("bob@example.com"));
@@ -45,13 +41,37 @@ class AuthMailListenerTest {
     verify(mail).sendSignUpAttemptNotice("bob@example.com");
   }
 
+  /** Repeated sign-ups on an active address must not flood its owner with notices. */
+  @Test
+  void atMostOneNoticePerAddressPerInterval() throws Exception {
+    var now = new Instant[] {CLOCK.instant()};
+    Clock clock = new Clock() {
+      @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
+      @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+      @Override public Instant instant() { return now[0]; }
+    };
+    var listener = new AuthMailListener(mail, DIRECT, clock);
+    var event = new SignUpAttemptOnExistingAccount("bob@example.com");
+
+    for (int i = 0; i < 20; i++) {
+      listener.onSignUpAttemptOnExistingAccount(event);
+    }
+    listener.onSignUpAttemptOnExistingAccount(new SignUpAttemptOnExistingAccount("carol@example.com"));
+    verify(mail, times(1)).sendSignUpAttemptNotice("bob@example.com");
+    verify(mail, times(1)).sendSignUpAttemptNotice("carol@example.com");
+
+    now[0] = now[0].plus(AuthMailListener.NOTICE_INTERVAL);
+    listener.onSignUpAttemptOnExistingAccount(event);
+    verify(mail, times(2)).sendSignUpAttemptNotice("bob@example.com");
+  }
+
   @Test
   void aFailingMailIsLoggedWithoutAddressOrTokenAndDoesNotPropagate(CapturedOutput output) throws Exception {
     doThrow(new MailSendException("connection refused to smtp for alice@example.com"))
         .when(mail).sendEmailVerification(anyString(), anyString());
     doThrow(new MessagingException("bad address bob@example.com"))
         .when(mail).sendSignUpAttemptNotice(anyString());
-    var listener = new AuthMailListener(mail, direct());
+    var listener = new AuthMailListener(mail, DIRECT, CLOCK);
 
     assertThatCode(() -> {
       listener.onVerificationMail(new VerificationMailRequested("alice@example.com", "secret-token"));
@@ -65,9 +85,10 @@ class AuthMailListenerTest {
 
   @Test
   void aFullQueueDropsTheMailInsteadOfFailingTheRequest(CapturedOutput output) {
-    var full = mock(ExecutorService.class);
-    doThrow(new RejectedExecutionException()).when(full).execute(any());
-    var listener = new AuthMailListener(mail, full);
+    Executor full = task -> {
+      throw new RejectedExecutionException();
+    };
+    var listener = new AuthMailListener(mail, full, CLOCK);
 
     assertThatCode(() -> listener.onVerificationMail(
         new VerificationMailRequested("alice@example.com", "tok"))).doesNotThrowAnyException();

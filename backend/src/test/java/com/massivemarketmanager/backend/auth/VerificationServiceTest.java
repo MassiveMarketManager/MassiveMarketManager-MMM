@@ -3,8 +3,9 @@ package com.massivemarketmanager.backend.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -23,31 +24,38 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 class VerificationServiceTest {
 
   private static final PasswordEncoder ENCODER = new BCryptPasswordEncoder(4); // fast for tests
-  private static final String PASSWORD = "the password chosen at sign-up";
+  private static final String PASSWORD = "the password of this sign-up attempt";
+  private static final String UNUSABLE = "hash nobody can match";
 
   private final EmailVerificationTokenRepository repo = mock(EmailVerificationTokenRepository.class);
   private final VerificationService service = new VerificationService(repo, ENCODER);
 
-  /** A user with the given status whose sign-up used PASSWORD, and a stored token "t". */
-  private User userWithToken(AccountStatus status, Instant expiresAt, boolean used) {
-    var user = User.builder().id(1L).email("alice@example.com").passwordHash(ENCODER.encode(PASSWORD)).build();
+  /** A user with the given status and a stored attempt "t" made with PASSWORD. */
+  private EmailVerificationToken attempt(AccountStatus status, Instant expiresAt, boolean used) {
+    var user = User.builder().id(1L).email("alice@example.com").passwordHash(UNUSABLE).build();
     user.setAccountStatus(status);
     var token = new EmailVerificationToken();
+    token.setId(10L);
     token.setTokenHash(SecureTokens.sha256Hex("t"));
+    token.setPasswordHash(ENCODER.encode(PASSWORD));
     token.setUser(user);
     token.setExpiresAt(expiresAt);
     token.setUsed(used);
     when(repo.findByTokenHash(SecureTokens.sha256Hex("t"))).thenReturn(Optional.of(token));
-    return user;
+    return token;
   }
 
   @Test
-  void activatesAPendingAccountOnceWithTokenAndPassword() throws AuthException {
-    var user = userWithToken(AccountStatus.PENDING, Instant.now().plusSeconds(60), false);
+  void activatesWithTheAttemptsPasswordOnceAndVoidsOtherAttempts() throws AuthException {
+    var token = attempt(AccountStatus.PENDING, Instant.now().plusSeconds(60), false);
+    var user = token.getUser();
 
     service.verify("t", PASSWORD);
 
     assertThat(user.getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+    assertThat(user.getPasswordHash()).isEqualTo(token.getPasswordHash());
+    assertThat(ENCODER.matches(PASSWORD, user.getPasswordHash())).isTrue();
+    verify(repo).deleteOtherAttempts(user, 10L);
     assertThatThrownBy(() -> service.verify("t", PASSWORD)).isInstanceOf(AuthException.class);
   }
 
@@ -58,29 +66,32 @@ class VerificationServiceTest {
    */
   @Test
   void theLinkAloneDoesNotActivateAnAccount() {
-    var user = userWithToken(AccountStatus.PENDING, Instant.now().plusSeconds(60), false);
+    var user = attempt(AccountStatus.PENDING, Instant.now().plusSeconds(60), false).getUser();
 
     assertThatThrownBy(() -> service.verify("t", "the victim's own password"))
         .isInstanceOf(AuthException.class)
         .hasMessage("INVALID_TOKEN_OR_PASSWORD");
     assertThatThrownBy(() -> service.verify("t", null)).isInstanceOf(AuthException.class);
     assertThat(user.getAccountStatus()).isEqualTo(AccountStatus.PENDING);
+    assertThat(user.getPasswordHash()).isEqualTo(UNUSABLE);
+    verify(repo, never()).deleteOtherAttempts(any(), any());
   }
 
   @ParameterizedTest
   @EnumSource(value = AccountStatus.class, names = {"BLOCKED", "DELETED", "ACTIVE"})
   void doesNotChangeAnAccountThatIsNotPending(AccountStatus status) {
-    var user = userWithToken(status, Instant.now().plusSeconds(60), false);
+    var user = attempt(status, Instant.now().plusSeconds(60), false).getUser();
 
     assertThatThrownBy(() -> service.verify("t", PASSWORD))
         .isInstanceOf(AuthException.class)
         .hasMessage("INVALID_TOKEN_OR_PASSWORD");
     assertThat(user.getAccountStatus()).isEqualTo(status);
+    assertThat(user.getPasswordHash()).isEqualTo(UNUSABLE);
   }
 
   @Test
   void rejectsExpiredAndUnknownTokens() {
-    var user = userWithToken(AccountStatus.PENDING, Instant.now().minusSeconds(1), false);
+    var user = attempt(AccountStatus.PENDING, Instant.now().minusSeconds(1), false).getUser();
 
     assertThatThrownBy(() -> service.verify("t", PASSWORD)).isInstanceOf(AuthException.class);
     assertThatThrownBy(() -> service.verify("unknown", PASSWORD)).isInstanceOf(AuthException.class);
@@ -88,18 +99,30 @@ class VerificationServiceTest {
   }
 
   @Test
-  void issuedTokenIsRandomAndOnlyItsDigestIsStored() {
-    var user = User.builder().id(1L).email("alice@example.com").passwordHash("hash").build();
+  void issuedTokenIsRandomAndOnlyItsDigestAndTheAttemptsHashAreStored() {
+    var user = User.builder().id(1L).email("alice@example.com").passwordHash(UNUSABLE).build();
     var saved = ArgumentCaptor.forClass(EmailVerificationToken.class);
 
-    String first = service.issueToken(user);
-    String second = service.issueToken(user);
+    String first = service.issueToken(user, "hash-1").orElseThrow();
+    String second = service.issueToken(user, "hash-2").orElseThrow();
 
-    verify(repo, times(2)).save(saved.capture());
-    verify(repo, times(2)).cleanupForUser(any(), any()); // earlier links die
+    verify(repo, org.mockito.Mockito.times(2)).save(saved.capture());
     assertThat(first).hasSize(43).isNotEqualTo(second);
-    assertThat(saved.getAllValues().getFirst().getTokenHash())
-        .isEqualTo(SecureTokens.sha256Hex(first))
-        .isNotEqualTo(first);
+    var stored = saved.getAllValues().get(0);
+    assertThat(stored.getTokenHash()).isEqualTo(SecureTokens.sha256Hex(first)).isNotEqualTo(first);
+    assertThat(stored.getPasswordHash()).isEqualTo("hash-1");
+    assertThat(saved.getAllValues().get(1).getPasswordHash()).isEqualTo("hash-2");
+    assertThat(user.getPasswordHash()).isEqualTo(UNUSABLE); // attempts never touch the account
+  }
+
+  /** Beyond the cap no attempt is created, and none of the existing ones is evicted. */
+  @Test
+  void noNewAttemptWhenTheAddressHasTheMaximumOfLiveAttempts() {
+    var user = User.builder().id(1L).email("alice@example.com").passwordHash(UNUSABLE).build();
+    when(repo.countLive(eq(user), any())).thenReturn((long) VerificationService.MAX_LIVE_ATTEMPTS);
+
+    assertThat(service.issueToken(user, "hash")).isEmpty();
+    verify(repo, never()).save(any());
+    verify(repo, never()).deleteOtherAttempts(any(), any());
   }
 }

@@ -10,8 +10,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -30,11 +32,13 @@ public class AuthService {
   private final VerificationService verificationService;
 
   private final ApplicationEventPublisher events;
+  private final TransactionOperations transactions;
 
   /**
-   * Hash of a random password, made by the current encoder: unknown addresses go through the same
-   * password check as known ones, so sign-in takes as long for both. Generated at startup so it
-   * always matches the encoder's algorithm and cost.
+   * Hash of a random password, made by the current encoder. Unknown addresses are checked against
+   * it, so sign-in takes as long for them as for known ones; pending accounts store it as their
+   * password, so they can never be signed in to (their real password waits in the sign-up attempt
+   * until it is verified). Generated at startup so it always matches the encoder's algorithm and cost.
    */
   private String dummyHash;
 
@@ -48,36 +52,59 @@ public class AuthService {
    * the caller always gets the same response, and the password is always hashed. Mails are sent
    * after commit and asynchronously, so their cost is not visible either.
    * <ul>
-   *   <li>new address: account created as pending, verification mail;</li>
-   *   <li>pending account: the registration restarts with this password and a new link; earlier
-   *       links stop working. Nobody can hold someone else's address by registering it first.</li>
+   *   <li>new address: pending account and a sign-up attempt with this password, verification mail;</li>
+   *   <li>pending account: one more attempt with its own password and link, unless the address
+   *       already has {@link VerificationService#MAX_LIVE_ATTEMPTS} live ones. Earlier attempts
+   *       stay valid: nobody can replace another person's password or invalidate their link.</li>
    *   <li>active account: notice to the owner, nothing changes;</li>
    *   <li>blocked or deleted account: nothing happens.</li>
    * </ul>
+   * The password is hashed before the transaction starts, so no database connection is held
+   * during the expensive hash.
    */
-  @Transactional
   public void register(@Valid SignUpRequestDto request) {
     final String email = normalizeEmail(request.email());
     final String passwordHash = passwordEncoder.encode(request.password() == null ? "" : request.password());
+    try {
+      transactions.executeWithoutResult(status -> registerInTransaction(email, passwordHash));
+    } catch (DataIntegrityViolationException e) {
+      if (!isDuplicateEmail(e)) {
+        throw e;
+      }
+      // A concurrent sign-up for the same address won the race: the address exists now, which is
+      // the "existing address" case. Rolled back, so no mail is sent for this attempt.
+    }
+  }
 
+  private void registerInTransaction(String email, String passwordHash) {
     var existing = userRepository.findByEmail(email);
     if (existing.isEmpty()) {
-      var user = userMapper.toEntity(new UserRequestDto(email, passwordHash));
-      // Flush now: a concurrent sign-up for the same address fails here, inside this method.
+      var user = userMapper.toEntity(new UserRequestDto(email, dummyHash));
+      // Flush now: a concurrent sign-up for the same address fails here, inside the transaction.
       userRepository.saveAndFlush(user);
-      events.publishEvent(new VerificationMailRequested(email, verificationService.issueToken(user)));
+      verificationService.issueToken(user, passwordHash)
+          .ifPresent(token -> events.publishEvent(new VerificationMailRequested(email, token)));
       return;
     }
 
     var user = existing.get();
     switch (user.getAccountStatus()) {
-      case PENDING -> {
-        user.setPasswordHash(passwordHash);
-        events.publishEvent(new VerificationMailRequested(email, verificationService.issueToken(user)));
-      }
+      case PENDING -> verificationService.issueToken(user, passwordHash)
+          .ifPresent(token -> events.publishEvent(new VerificationMailRequested(email, token)));
       case ACTIVE -> events.publishEvent(new SignUpAttemptOnExistingAccount(email));
       case BLOCKED, DELETED -> { /* nothing, and nothing visible */ }
     }
+  }
+
+  /** Only the unique constraint on users.email is the expected race; anything else is a bug. */
+  private static boolean isDuplicateEmail(DataIntegrityViolationException e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof org.hibernate.exception.ConstraintViolationException cve) {
+        return cve.getConstraintName() != null
+            && cve.getConstraintName().toLowerCase(Locale.ROOT).contains("ux_users_email");
+      }
+    }
+    return false;
   }
 
   public void resendVerification(@NotBlank String email) { /* TODO: implement this method */ }
@@ -86,12 +113,14 @@ public class AuthService {
     final String email = normalizeEmail(request.email());
     final String rawPassword = request.password() == null ? "" : request.password();
 
-    // The password is checked first, against a dummy hash for unknown addresses: the account
-    // status is revealed only to someone who knows the password.
+    // The password is checked first, against a dummy hash for unknown addresses. A pending account
+    // answers like a wrong password even with the right one: anyone can sign up an address with a
+    // password of their choice, so "not verified" would tell them the address had no account.
+    // Blocked and deleted accounts may say so: only their owner knows their password.
     var userOpt = userRepository.findByEmail(email);
     boolean passwordMatches = passwordEncoder.matches(rawPassword,
         userOpt.map(User::getPasswordHash).orElse(dummyHash));
-    if (userOpt.isEmpty() || !passwordMatches) {
+    if (userOpt.isEmpty() || !passwordMatches || userOpt.get().getAccountStatus() == PENDING) {
       throw new AuthException("INVALID_CREDENTIALS");
     }
 
@@ -100,7 +129,6 @@ public class AuthService {
     if (user.getAccountStatus() == BLOCKED)     throw new AuthException("ACCOUNT_BLOCKED");
     // TODO: add processing logic if profile is safe-deleted
     if (user.getAccountStatus() == DELETED)     throw new AuthException("ACCOUNT_DELETED");
-    if (user.getAccountStatus() == PENDING)     throw new AuthException("ACCOUNT_NOT_VERIFIED");
 
     if (passwordEncoder.upgradeEncoding(user.getPasswordHash())) {
       user.setPasswordHash(passwordEncoder.encode(rawPassword));
