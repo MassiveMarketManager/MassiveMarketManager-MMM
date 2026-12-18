@@ -23,7 +23,8 @@ import static com.massivemarketmanager.backend.user.AccountStatus.PENDING;
  * a link from that mailbox chooses the password. Until then the account has no password.
  *
  * <p>Invariant: a new link is refused only while the address already has a live one (unexpired,
- * unused, delivered or still being delivered). So nobody can lock an address out: every live link
+ * unused, below the limit of wrong addresses, delivered or still being delivered; a mail given up
+ * on voids its link). So nobody can lock an address out: every live link
  * is in the owner's inbox and works for the owner, and as soon as none is live, the next sign-up
  * sends one. Mail per address is bounded by {@link #MAX_LIVE_LINKS} per {@link #TOKEN_LIFETIME}
  * (at most 6 a day).
@@ -66,7 +67,7 @@ public class VerificationService {
    */
   public boolean issueLink(User user) {
     Instant now = clock.instant();
-    if (repo.countLive(user, TokenPurpose.SIGN_UP, now) >= MAX_LIVE_LINKS) {
+    if (countLive(user, now) >= MAX_LIVE_LINKS) {
       limitReached.occurred("user id " + user.getId());
       return false;
     }
@@ -79,6 +80,11 @@ public class VerificationService {
     repo.save(t);
     mails.signUpLink(t);
     return true;
+  }
+
+  /** Live = usable: the same conditions as {@link #problemWith}, so a dead link holds no slot. */
+  long countLive(User user, Instant now) {
+    return repo.countLive(user, TokenPurpose.SIGN_UP, now, MAX_FAILED_CHECKS);
   }
 
   /**

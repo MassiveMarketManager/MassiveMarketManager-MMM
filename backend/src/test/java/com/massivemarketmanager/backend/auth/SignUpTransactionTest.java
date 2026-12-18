@@ -141,14 +141,14 @@ class SignUpTransactionTest {
     authService.register(new SignUpRequestDto(email));
     authService.register(new SignUpRequestDto(email));
     var user = users.findByEmail(email).orElseThrow();
-    assertThat(tokens.countLive(user, TokenPurpose.SIGN_UP, Instant.now())).isEqualTo(2);
+    assertThat(verificationService.countLive(user, Instant.now())).isEqualTo(2);
 
     for (int i = 0; i < AuthMailWorker.MAX_ATTEMPTS; i++) {
       transactions.executeWithoutResult(s -> outbox.findAll().forEach(m -> m.setNextAttemptAt(Instant.now())));
       worker.sendDue();
     }
 
-    assertThat(tokens.countLive(user, TokenPurpose.SIGN_UP, Instant.now())).isZero();
+    assertThat(verificationService.countLive(user, Instant.now())).isZero();
     assertThat(outbox.findAll()).noneMatch(m -> m.getRecipient().equals(email));
     reset(mail);
     authService.register(new SignUpRequestDto(email)); // the owner can get a link again at once
@@ -182,6 +182,26 @@ class SignUpTransactionTest {
     }
     assertThatThrownBy(() -> verificationService.verify(link, email, "a password!!")).hasMessage("INVALID_LINK");
     assertThat(users.findByEmail(email).orElseThrow().getAccountStatus()).isEqualTo(AccountStatus.PENDING);
+  }
+
+  /** Typos must not lock the owner out: links killed by wrong addresses hold no slot. */
+  @Test
+  void twoExhaustedLinksThenSignUpSendsANewOne() throws Exception {
+    String email = address("typos");
+    authService.register(new SignUpRequestDto(email));
+    authService.register(new SignUpRequestDto(email));
+    List<String> links = sentLinks(email, VerificationService.MAX_LIVE_LINKS);
+    for (String link : links) {
+      for (int i = 0; i < VerificationService.MAX_FAILED_CHECKS; i++) {
+        assertThatThrownBy(() -> verificationService.verify(link, "typo@example.com", "a password!!"))
+            .hasMessage("INVALID_LINK_OR_EMAIL");
+      }
+    }
+
+    authService.register(new SignUpRequestDto(email));
+    String fresh = sentLinks(email, VerificationService.MAX_LIVE_LINKS + 1).get(VerificationService.MAX_LIVE_LINKS);
+    verificationService.verify(fresh, email, "the owner's own password");
+    assertThat(users.findByEmail(email).orElseThrow().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
   }
 
   @Test

@@ -195,10 +195,12 @@ class VerificationServiceTest {
   @ExtendWith(OutputCaptureExtension.class)
   void aNewLinkIsRefusedOnlyWhileLiveOnesExist(CapturedOutput output) {
     var user = User.builder().id(1L).email(EMAIL).build();
-    when(repo.countLive(eq(user), eq(TokenPurpose.SIGN_UP), any())).thenReturn((long) VerificationService.MAX_LIVE_LINKS);
+    when(repo.countLive(eq(user), eq(TokenPurpose.SIGN_UP), any(), eq(VerificationService.MAX_FAILED_CHECKS)))
+        .thenReturn((long) VerificationService.MAX_LIVE_LINKS);
     assertThat(service.issueLink(user)).isFalse();
 
-    when(repo.countLive(eq(user), eq(TokenPurpose.SIGN_UP), any())).thenReturn(0L);
+    when(repo.countLive(eq(user), eq(TokenPurpose.SIGN_UP), any(), eq(VerificationService.MAX_FAILED_CHECKS)))
+        .thenReturn(0L);
     assertThat(service.issueLink(user)).isTrue();
 
     assertThat(output.getAll()).contains("Sign-up link limit reached").contains("user id 1")

@@ -7,17 +7,14 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.massivemarketmanager.backend.PostgresTestDatabase;
 import com.massivemarketmanager.backend.config.PasswordConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
-import java.sql.Connection;
-import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -25,78 +22,28 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
-import org.springframework.core.io.Resource;
-import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
-import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
- * Races and locks of sign-up, confirmation and the mail outbox, on the PostgreSQL version and
- * schema of production (the real migrations; Hibernate only validates against them). H2 cannot
- * show any of this: it has no NOWAIT, no SKIP LOCKED and different locking.
+ * Races and locks of sign-up, confirmation and the mail outbox on PostgreSQL. H2 cannot show any
+ * of this: its locking differs.
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({AuthService.class, VerificationService.class, AuthMailOutbox.class, AuthMailWorker.class,
     UserMapperImpl.class, PasswordConfig.class, TimeConfig.class})
-class AuthConcurrencyPostgresTest {
-
-  /** The image of compose.yaml, pinned by digest. */
-  private static final DockerImageName IMAGE = DockerImageName
-      .parse("postgres:16.16-alpine3.25@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6")
-      .asCompatibleSubstituteFor("postgres");
-
-  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(IMAGE);
-
-  static {
-    POSTGRES.start();
-    migrate();
-  }
-
-  /** Applies V1, V2, ... in version order, as Flyway would (afterMigrate only manages grants). */
-  private static void migrate() {
-    try (Connection c = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
-        POSTGRES.getPassword())) {
-      Resource[] scripts = new PathMatchingResourcePatternResolver().getResources("classpath:db/migration/V*__*.sql");
-      Arrays.sort(scripts, Comparator.comparingInt(r -> Integer.parseInt(r.getFilename().substring(1, r.getFilename().indexOf("__")))));
-      for (Resource script : scripts) {
-        ScriptUtils.executeSqlScript(c, script);
-      }
-    } catch (Exception e) {
-      throw new IllegalStateException("Applying the migrations failed", e);
-    }
-  }
-
-  @DynamicPropertySource
-  static void database(DynamicPropertyRegistry registry) {
-    registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
-    registry.add("spring.datasource.username", POSTGRES::getUsername);
-    registry.add("spring.datasource.password", POSTGRES::getPassword);
-    registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate"); // entities must match the migrations
-    registry.add("spring.jpa.show-sql", () -> "false");
-    registry.add("spring.datasource.hikari.maximum-pool-size", () -> "40");
-  }
-
-  @AfterAll
-  static void stop() {
-    POSTGRES.stop();
-  }
+class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
 
   @Autowired AuthService authService;
   @Autowired VerificationService verificationService;

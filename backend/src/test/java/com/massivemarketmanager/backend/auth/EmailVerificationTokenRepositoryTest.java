@@ -59,20 +59,22 @@ class EmailVerificationTokenRepositoryTest {
   // ----- the queries must only ever touch the given user's tokens of the given purpose -----
 
   @Test
-  void countLiveCountsOnlyUnusedUnexpiredTokensOfThatUserAndPurpose() {
+  void countLiveCountsOnlyUsableTokensOfThatUserAndPurpose() {
     var alice = user("alice@example.com");
     var bob = user("bob@example.com");
     live(alice, "a-live-1");
     live(alice, "a-live-2");
     token(alice, "a-used", SIGN_UP, NOW, NOW.plusSeconds(600), true);
     token(alice, "a-expired", SIGN_UP, NOW, NOW.minusSeconds(1), false);
+    live(alice, "a-exhausted").setFailedChecks(5); // too many wrong addresses: dead
+    live(alice, "a-almost").setFailedChecks(4);
     token(alice, "a-reset", PASSWORD_RESET, NOW, NOW.plusSeconds(600), false);
     live(bob, "b-live");
     flushAndClear();
 
-    assertThat(underTest.countLive(alice, SIGN_UP, NOW)).isEqualTo(2);
-    assertThat(underTest.countLive(alice, PASSWORD_RESET, NOW)).isEqualTo(1);
-    assertThat(underTest.countLive(bob, SIGN_UP, NOW)).isEqualTo(1);
+    assertThat(underTest.countLive(alice, SIGN_UP, NOW, 5)).isEqualTo(3);
+    assertThat(underTest.countLive(alice, PASSWORD_RESET, NOW, 5)).isEqualTo(1);
+    assertThat(underTest.countLive(bob, SIGN_UP, NOW, 5)).isEqualTo(1);
   }
 
   @Test

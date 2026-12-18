@@ -17,10 +17,15 @@ public interface EmailVerificationTokenRepository extends JpaRepository<EmailVer
   @Query("select t from EmailVerificationToken t join fetch t.user where t.tokenHash = :tokenHash")
   Optional<EmailVerificationToken> findByTokenHashWithUser(@Param("tokenHash") String tokenHash);
 
-  /** Unused, unexpired tokens of a user for one purpose. */
+  /**
+   * Tokens of a user for one purpose that can still be used: unused, unexpired and below the limit
+   * of wrong addresses. A token that hit the limit is dead and must not hold a slot, or a few typos
+   * would block new links until it expires.
+   */
   @Query("select count(t) from EmailVerificationToken t where t.user = :user and t.purpose = :purpose "
-      + "and t.used = false and t.expiresAt > :now")
-  long countLive(@Param("user") User user, @Param("purpose") TokenPurpose purpose, @Param("now") Instant now);
+      + "and t.used = false and t.expiresAt > :now and t.failedChecks < :maxFailedChecks")
+  long countLive(@Param("user") User user, @Param("purpose") TokenPurpose purpose, @Param("now") Instant now,
+      @Param("maxFailedChecks") int maxFailedChecks);
 
   /**
    * After a successful use: every other unused token of the user for the same purpose becomes
