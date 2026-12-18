@@ -129,6 +129,12 @@
       <artifactId>spring-boot-webmvc-test</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Tests against a real PostgreSQL (locks, races): H2 cannot prove them -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- https://mvnrepository.com/artifact/io.jsonwebtoken/jjwt-api -->
     <dependency>
       <groupId>io.jsonwebtoken</groupId>
@@ -184,6 +190,18 @@
                     <compilerArgs>
                         <arg>-parameters</arg>
                     </compilerArgs>
+				</configuration>
+			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<environmentVariables>
+						<!-- Testcontainers' helper container "ryuk" gets the Docker socket (root on the
+						     host) and would be pulled unpinned. JUnit stops the test containers itself,
+						     and CI runners are thrown away after the run. -->
+						<TESTCONTAINERS_RYUK_DISABLED>true</TESTCONTAINERS_RYUK_DISABLED>
+					</environmentVariables>
 				</configuration>
 			</plugin>
 			<plugin>
