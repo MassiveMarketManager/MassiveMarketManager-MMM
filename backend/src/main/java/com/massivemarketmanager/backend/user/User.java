@@ -30,7 +30,8 @@ public class User {
     @Column(nullable = false, unique = true, length = 254)
     private String email;
 
-    @Column(name = "password_hash", nullable = false)
+    /** Null until the e-mail address is confirmed: the password is chosen then (#102). */
+    @Column(name = "password_hash")
     private String passwordHash;
 
     @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)

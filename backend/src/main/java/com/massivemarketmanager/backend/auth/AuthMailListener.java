@@ -1,5 +1,6 @@
 package com.massivemarketmanager.backend.auth;
 
+import com.massivemarketmanager.backend.auth.AuthMailEvents.AccountActivated;
 import com.massivemarketmanager.backend.auth.AuthMailEvents.SignUpAttemptOnExistingAccount;
 import com.massivemarketmanager.backend.auth.AuthMailEvents.VerificationMailRequested;
 import java.time.Clock;
@@ -82,10 +83,16 @@ class AuthMailListener implements DisposableBean {
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   void onSignUpAttemptOnExistingAccount(SignUpAttemptOnExistingAccount event) {
     if (!noticeAllowed(event.email())) {
-      log.info("Existing-account notice skipped: one was sent recently");
+      // DEBUG only: anyone can trigger this, so it must not grow the log at normal levels.
+      log.debug("Existing-account notice skipped: one was sent recently");
       return;
     }
     submit("existing-account notice", () -> mailService.sendSignUpAttemptNotice(event.email()));
+  }
+
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  void onAccountActivated(AccountActivated event) {
+    submit("account activated", () -> mailService.sendAccountActivated(event.email()));
   }
 
   private synchronized boolean noticeAllowed(String email) {
@@ -100,17 +107,23 @@ class AuthMailListener implements DisposableBean {
     return true;
   }
 
+  // Throttled: both can be driven from outside (sign-up floods, unreachable SMTP), so the log must
+  // not grow with them; the counter in each line keeps the signal for monitoring.
+  private final ThrottledWarning mailFailed = new ThrottledWarning(log, "Sending an auth e-mail failed");
+  private final ThrottledWarning queueFull =
+      new ThrottledWarning(log, "An auth e-mail was dropped: the mail queue is full");
+
   private void submit(String kind, MailTask task) {
     try {
       executor.execute(() -> {
         try {
           task.send();
         } catch (Exception e) {
-          log.warn("Sending the {} e-mail failed: {}", kind, e.getClass().getSimpleName());
+          mailFailed.occurred(kind + ", " + e.getClass().getSimpleName());
         }
       });
-    } catch (RejectedExecutionException e) { // incl. Spring's TaskRejectedException
-      log.warn("The {} e-mail was dropped: the mail queue is full", kind);
+    } catch (RejectedExecutionException _) { // incl. Spring's TaskRejectedException
+      queueFull.occurred(kind);
     }
   }
 

@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -22,7 +21,6 @@ import com.massivemarketmanager.backend.user.UserRepository;
 import jakarta.security.auth.message.AuthException;
 import java.sql.SQLException;
 import java.util.Optional;
-import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,51 +47,49 @@ class AuthServiceTest {
     service = new AuthService(users, new UserMapperImpl(), encoder, mock(TokenService.class),
         verification, events, TransactionOperations.withoutTransaction());
     service.initDummyHash();
-    when(verification.issueToken(any(), anyString())).thenReturn(Optional.of("new-token"));
+    when(verification.issueToken(any())).thenReturn(Optional.of("new-token"));
   }
 
   private User existing(AccountStatus status, String password) {
-    var user = User.builder().id(1L).email(EMAIL).passwordHash(encoder.encode(password)).build();
+    var user = User.builder().id(1L).email(EMAIL)
+        .passwordHash(password == null ? null : encoder.encode(password)).build();
     user.setAccountStatus(status);
+    when(users.findByEmailForUpdate(EMAIL)).thenReturn(Optional.of(user));
     when(users.findByEmail(EMAIL)).thenReturn(Optional.of(user));
     return user;
   }
 
   @Test
-  void newAddressCreatesAnUnusablePendingAccountAndAnAttemptWithThePassword() {
-    when(users.findByEmail(EMAIL)).thenReturn(Optional.empty());
+  void newAddressCreatesAPendingAccountWithoutAPasswordAndSendsALink() {
+    when(users.findByEmailForUpdate(EMAIL)).thenReturn(Optional.empty());
     var saved = ArgumentCaptor.forClass(User.class);
-    var attemptHash = ArgumentCaptor.forClass(String.class);
 
-    service.register(new SignUpRequestDto(" Alice@Example.com ", "a long enough password"));
+    service.register(new SignUpRequestDto(" Alice@Example.com "));
 
     verify(users).saveAndFlush(saved.capture());
-    verify(verification).issueToken(any(), attemptHash.capture());
+    assertThat(saved.getValue().getEmail()).isEqualTo(EMAIL);
     assertThat(saved.getValue().getAccountStatus()).isEqualTo(AccountStatus.PENDING);
-    assertThat(encoder.matches("a long enough password", saved.getValue().getPasswordHash())).isFalse();
-    assertThat(encoder.matches("a long enough password", attemptHash.getValue())).isTrue();
-    verify(events).publishEvent(new VerificationMailRequested(EMAIL, "new-token"));
-  }
-
-  /** A second sign-up adds its own attempt; the account and earlier attempts are untouched. */
-  @Test
-  void pendingAccountGetsAnotherAttemptWithoutChangingTheAccount() {
-    var user = existing(AccountStatus.PENDING, "unusable");
-    String hashBefore = user.getPasswordHash();
-
-    service.register(new SignUpRequestDto(EMAIL, "someone else's password"));
-
-    assertThat(user.getPasswordHash()).isEqualTo(hashBefore);
-    verify(verification).issueToken(any(User.class), anyString());
+    assertThat(saved.getValue().getPasswordHash()).isNull();
     verify(events).publishEvent(new VerificationMailRequested(EMAIL, "new-token"));
   }
 
   @Test
-  void noMailWhenTheAddressHasNoAttemptLeft() {
-    existing(AccountStatus.PENDING, "unusable");
-    when(verification.issueToken(any(), anyString())).thenReturn(Optional.empty());
+  void pendingAccountGetsAnotherLinkAndIsNotChanged() {
+    var user = existing(AccountStatus.PENDING, null);
 
-    service.register(new SignUpRequestDto(EMAIL, "another password"));
+    service.register(new SignUpRequestDto(EMAIL));
+
+    assertThat(user.getPasswordHash()).isNull();
+    verify(verification).issueToken(user);
+    verify(events).publishEvent(new VerificationMailRequested(EMAIL, "new-token"));
+  }
+
+  @Test
+  void noMailWhenTheAddressReachedItsLimit() {
+    existing(AccountStatus.PENDING, null);
+    when(verification.issueToken(any())).thenReturn(Optional.empty());
+
+    service.register(new SignUpRequestDto(EMAIL));
 
     verifyNoInteractions(events);
   }
@@ -103,55 +99,53 @@ class AuthServiceTest {
     var user = existing(AccountStatus.ACTIVE, "the owner's password");
     String hashBefore = user.getPasswordHash();
 
-    service.register(new SignUpRequestDto(EMAIL, "someone else's password"));
+    service.register(new SignUpRequestDto(EMAIL));
 
     assertThat(user.getPasswordHash()).isEqualTo(hashBefore);
-    verify(verification, never()).issueToken(any(), anyString());
+    verify(verification, never()).issueToken(any());
     verify(events).publishEvent(new SignUpAttemptOnExistingAccount(EMAIL));
   }
 
   @ParameterizedTest
   @EnumSource(value = AccountStatus.class, names = {"BLOCKED", "DELETED"})
   void blockedOrDeletedAccountGetsNothing(AccountStatus status) {
-    var user = existing(status, "pw");
-    String hashBefore = user.getPasswordHash();
+    existing(status, "pw");
 
-    service.register(new SignUpRequestDto(EMAIL, "another password"));
+    service.register(new SignUpRequestDto(EMAIL));
 
-    assertThat(user.getPasswordHash()).isEqualTo(hashBefore);
     verifyNoInteractions(events, verification);
   }
 
-  /** Timing: the password is hashed whether or not the address is known. */
+  /** Sign-up never hashes a password any more: nothing to time. */
   @ParameterizedTest
   @EnumSource(AccountStatus.class)
-  void passwordIsHashedForEveryKindOfAddress(AccountStatus status) {
+  void signUpHashesNothing(AccountStatus status) {
     existing(status, "pw");
     org.mockito.Mockito.clearInvocations(encoder);
 
-    service.register(new SignUpRequestDto(EMAIL, "another password"));
+    service.register(new SignUpRequestDto(EMAIL));
 
-    verify(encoder, times(1)).encode("another password");
+    verify(encoder, never()).encode(any());
   }
 
+  /** The race is recognised by the standard SQLState, not by the text of the database message. */
   @Test
-  void aLostRaceOnTheEmailConstraintIsTheExistingAddressCase() {
-    when(users.findByEmail(EMAIL)).thenReturn(Optional.empty());
-    when(users.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("dup",
-        new ConstraintViolationException("dup", new SQLException(), "ux_users_email")));
+  void aLostRaceOnTheEmailIsTheExistingAddressCaseWhateverTheMessageLanguage() {
+    when(users.findByEmailForUpdate(EMAIL)).thenReturn(Optional.empty());
+    when(users.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("x",
+        new SQLException("FEHLER: doppelter Schlüsselwert verletzt Unique-Constraint", "23505")));
 
-    assertThatCode(() -> service.register(new SignUpRequestDto(EMAIL, "a long enough password")))
-        .doesNotThrowAnyException();
+    assertThatCode(() -> service.register(new SignUpRequestDto(EMAIL))).doesNotThrowAnyException();
     verifyNoInteractions(events);
   }
 
   @Test
   void anyOtherIntegrityViolationIsNotHidden() {
-    when(users.findByEmail(EMAIL)).thenReturn(Optional.empty());
-    when(users.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("other",
-        new ConstraintViolationException("other", new SQLException(), "ux_users_pub_wallet_key")));
+    when(users.findByEmailForUpdate(EMAIL)).thenReturn(Optional.empty());
+    when(users.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("x",
+        new SQLException("not null violation", "23502")));
 
-    assertThatThrownBy(() -> service.register(new SignUpRequestDto(EMAIL, "a long enough password")))
+    assertThatThrownBy(() -> service.register(new SignUpRequestDto(EMAIL)))
         .isInstanceOf(DataIntegrityViolationException.class);
   }
 
@@ -169,15 +163,23 @@ class AuthServiceTest {
     verify(encoder, times(2)).matches(any(), any());
   }
 
-  /**
-   * Anyone can sign up an address with a password of their choice, so a pending account must not
-   * say "not verified" even to the right password: that would reveal that the address was new.
-   */
+  /** A pending account has no password; it is checked against the in-memory dummy hash. */
   @Test
-  void pendingAccountAnswersLikeAWrongPasswordEvenWithTheRightOne() {
-    existing(AccountStatus.PENDING, "right password");
+  void pendingAccountAnswersLikeAWrongPasswordAndCostsTheSame() {
+    existing(AccountStatus.PENDING, null);
+    org.mockito.Mockito.clearInvocations(encoder);
 
-    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password")))
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "any password")))
+        .isInstanceOf(AuthException.class).hasMessage("INVALID_CREDENTIALS");
+    verify(encoder, times(1)).matches(any(), any());
+  }
+
+  /** Even if a pending row still held a hash (data from before V3), it is never used. */
+  @Test
+  void aPendingAccountWithAStoredHashStillCannotSignIn() {
+    existing(AccountStatus.PENDING, "known password");
+
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "known password")))
         .isInstanceOf(AuthException.class).hasMessage("INVALID_CREDENTIALS");
   }
 

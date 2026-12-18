@@ -7,6 +7,7 @@ import lombok.*;
 
 import java.time.Instant;
 
+/** A token sent by e-mail; one row per sign-up attempt (or, later, password reset request). */
 @Getter
 @Setter
 @AllArgsConstructor
@@ -16,7 +17,7 @@ import java.time.Instant;
 @Entity
 @Table(name = "email_verification_tokens",
         indexes = {@Index(name = "ux_evt_token_hash", columnList = "token_hash", unique = true),
-                   @Index(name = "ix_evt_user_expires", columnList = "user_id, expires_at")})
+                   @Index(name = "ix_evt_user_purpose_created", columnList = "user_id, purpose, created_at")})
 public class EmailVerificationToken {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -26,23 +27,27 @@ public class EmailVerificationToken {
     @Column(name = "token_hash", nullable = false, unique = true, length = 128)
     private String tokenHash;
 
-    /**
-     * Password hash of the sign-up attempt that issued this token. It becomes the account's
-     * password only when this token is verified, so attempts cannot overwrite each other.
-     */
-    @ToString.Exclude
-    @Column(name = "password_hash", nullable = false)
-    private String passwordHash;
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 32)
+    private TokenPurpose purpose;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "user_id")
     private User user;
 
     @Column(nullable = false)
+    private Instant createdAt;
+
+    @Column(nullable = false)
     private Instant expiresAt;
 
+    /** Used, or void because another link of the same account was used. */
     @Column(nullable = false)
     private boolean used = false;
 
     private Instant usedAt;
+
+    /** Wrong e-mail addresses entered with this link. */
+    @Column(nullable = false)
+    private int failedChecks = 0;
 }

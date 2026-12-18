@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.massivemarketmanager.backend.auth.AuthMailEvents.AccountActivated;
 import com.massivemarketmanager.backend.auth.AuthMailEvents.SignUpAttemptOnExistingAccount;
 import com.massivemarketmanager.backend.auth.AuthMailEvents.VerificationMailRequested;
 import jakarta.mail.MessagingException;
@@ -36,14 +37,16 @@ class AuthMailListenerTest {
 
     listener.onVerificationMail(new VerificationMailRequested("alice@example.com", "tok"));
     listener.onSignUpAttemptOnExistingAccount(new SignUpAttemptOnExistingAccount("bob@example.com"));
+    listener.onAccountActivated(new AccountActivated("carol@example.com"));
 
     verify(mail).sendEmailVerification("alice@example.com", "tok");
     verify(mail).sendSignUpAttemptNotice("bob@example.com");
+    verify(mail).sendAccountActivated("carol@example.com");
   }
 
   /** Repeated sign-ups on an active address must not flood its owner with notices. */
   @Test
-  void atMostOneNoticePerAddressPerInterval() throws Exception {
+  void atMostOneNoticePerAddressPerInterval(CapturedOutput output) throws Exception {
     var now = new Instant[] {CLOCK.instant()};
     Clock clock = new Clock() {
       @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
@@ -59,6 +62,8 @@ class AuthMailListenerTest {
     listener.onSignUpAttemptOnExistingAccount(new SignUpAttemptOnExistingAccount("carol@example.com"));
     verify(mail, times(1)).sendSignUpAttemptNotice("bob@example.com");
     verify(mail, times(1)).sendSignUpAttemptNotice("carol@example.com");
+    // Skipped notices are not logged at INFO or above: anyone can trigger them.
+    assertThat(output.getAll()).doesNotContain("notice skipped");
 
     now[0] = now[0].plus(AuthMailListener.NOTICE_INTERVAL);
     listener.onSignUpAttemptOnExistingAccount(event);
@@ -66,7 +71,7 @@ class AuthMailListenerTest {
   }
 
   @Test
-  void aFailingMailIsLoggedWithoutAddressOrTokenAndDoesNotPropagate(CapturedOutput output) throws Exception {
+  void failingMailsAreLoggedOnceWithoutAddressOrTokenAndDoNotPropagate(CapturedOutput output) throws Exception {
     doThrow(new MailSendException("connection refused to smtp for alice@example.com"))
         .when(mail).sendEmailVerification(anyString(), anyString());
     doThrow(new MessagingException("bad address bob@example.com"))
@@ -74,13 +79,17 @@ class AuthMailListenerTest {
     var listener = new AuthMailListener(mail, DIRECT, CLOCK);
 
     assertThatCode(() -> {
-      listener.onVerificationMail(new VerificationMailRequested("alice@example.com", "secret-token"));
+      for (int i = 0; i < 50; i++) {
+        listener.onVerificationMail(new VerificationMailRequested("alice@example.com", "secret-token"));
+      }
       listener.onSignUpAttemptOnExistingAccount(new SignUpAttemptOnExistingAccount("bob@example.com"));
     }).doesNotThrowAnyException();
 
     assertThat(output.getAll())
-        .contains("Sending the verification e-mail failed")
+        .contains("Sending an auth e-mail failed (verification, MailSendException")
         .doesNotContain("alice@example.com", "bob@example.com", "secret-token");
+    // 51 failures, one line within the interval
+    assertThat(output.getAll().split("Sending an auth e-mail failed", -1)).hasSize(2);
   }
 
   @Test

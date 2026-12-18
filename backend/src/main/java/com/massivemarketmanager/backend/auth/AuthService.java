@@ -35,10 +35,9 @@ public class AuthService {
   private final TransactionOperations transactions;
 
   /**
-   * Hash of a random password, made by the current encoder. Unknown addresses are checked against
-   * it, so sign-in takes as long for them as for known ones; pending accounts store it as their
-   * password, so they can never be signed in to (their real password waits in the sign-up attempt
-   * until it is verified). Generated at startup so it always matches the encoder's algorithm and cost.
+   * Hash of a random value, made by the current encoder at startup, kept in memory only. Sign-in
+   * checks unknown and pending addresses against it, so they take as long as a wrong password for
+   * an active account, with the same algorithm and cost even after the encoder changes.
    */
   private String dummyHash;
 
@@ -48,63 +47,73 @@ public class AuthService {
   }
 
   /**
-   * Same outcome for every address, so sign-up does not reveal which addresses have an account:
-   * the caller always gets the same response, and the password is always hashed. Mails are sent
-   * after commit and asynchronously, so their cost is not visible either.
+   * Sign-up only proves access to the mailbox (design D16 of #102); the password is chosen later,
+   * by whoever holds a link from that mailbox (VerificationService.verify). Same outcome for every
+   * address, so sign-up does not reveal which addresses have an account:
    * <ul>
-   *   <li>new address: pending account and a sign-up attempt with this password, verification mail;</li>
-   *   <li>pending account: one more attempt with its own password and link, unless the address
-   *       already has {@link VerificationService#MAX_LIVE_ATTEMPTS} live ones. Earlier attempts
-   *       stay valid: nobody can replace another person's password or invalidate their link.</li>
-   *   <li>active account: notice to the owner, nothing changes;</li>
+   *   <li>new address: pending account without a password, sign-up link by mail;</li>
+   *   <li>pending account: another link, within the per-address limits; earlier links stay valid;</li>
+   *   <li>active account: notice to the owner, at most one per address per 15 minutes;</li>
    *   <li>blocked or deleted account: nothing happens.</li>
    * </ul>
-   * The password is hashed before the transaction starts, so no database connection is held
-   * during the expensive hash.
+   * The user row is locked for the transaction, so concurrent sign-ups of one address are counted
+   * correctly against the limits.
    */
   public void register(@Valid SignUpRequestDto request) {
     final String email = normalizeEmail(request.email());
-    final String passwordHash = passwordEncoder.encode(request.password() == null ? "" : request.password());
     try {
-      transactions.executeWithoutResult(status -> registerInTransaction(email, passwordHash));
-    } catch (DataIntegrityViolationException e) {
-      if (!isDuplicateEmail(e)) {
-        throw e;
-      }
-      // A concurrent sign-up for the same address won the race: the address exists now, which is
-      // the "existing address" case. Rolled back, so no mail is sent for this attempt.
+      transactions.executeWithoutResult(status -> registerInTransaction(email));
+    } catch (DuplicateEmail _) {
+      // A concurrent sign-up for the same new address won the race: the address exists now, which
+      // is the "existing address" case. Rolled back, so no mail is sent for this attempt.
     }
   }
 
-  private void registerInTransaction(String email, String passwordHash) {
-    var existing = userRepository.findByEmail(email);
+  private void registerInTransaction(String email) {
+    var existing = userRepository.findByEmailForUpdate(email);
     if (existing.isEmpty()) {
-      var user = userMapper.toEntity(new UserRequestDto(email, dummyHash));
-      // Flush now: a concurrent sign-up for the same address fails here, inside the transaction.
-      userRepository.saveAndFlush(user);
-      verificationService.issueToken(user, passwordHash)
+      var user = userMapper.toEntity(new UserRequestDto(email, null));
+      try {
+        // Flush now: a concurrent sign-up for the same address fails here, inside the transaction.
+        userRepository.saveAndFlush(user);
+      } catch (DataIntegrityViolationException e) {
+        // A fresh row can only collide on the e-mail address (no other unique value is set). The
+        // check uses the standard SQLState, not the text of the database message, which depends
+        // on the server's language.
+        if (isUniqueViolation(e)) {
+          throw new DuplicateEmail();
+        }
+        throw e;
+      }
+      verificationService.issueToken(user)
           .ifPresent(token -> events.publishEvent(new VerificationMailRequested(email, token)));
       return;
     }
 
     var user = existing.get();
     switch (user.getAccountStatus()) {
-      case PENDING -> verificationService.issueToken(user, passwordHash)
+      case PENDING -> verificationService.issueToken(user)
           .ifPresent(token -> events.publishEvent(new VerificationMailRequested(email, token)));
       case ACTIVE -> events.publishEvent(new SignUpAttemptOnExistingAccount(email));
       case BLOCKED, DELETED -> { /* nothing, and nothing visible */ }
     }
   }
 
-  /** Only the unique constraint on users.email is the expected race; anything else is a bug. */
-  private static boolean isDuplicateEmail(DataIntegrityViolationException e) {
+  /** SQLState 23505: unique_violation (PostgreSQL and the SQL standard). */
+  private static boolean isUniqueViolation(Throwable e) {
     for (Throwable t = e; t != null; t = t.getCause()) {
-      if (t instanceof org.hibernate.exception.ConstraintViolationException cve) {
-        return cve.getConstraintName() != null
-            && cve.getConstraintName().toLowerCase(Locale.ROOT).contains("ux_users_email");
+      if (t instanceof java.sql.SQLException sql && "23505".equals(sql.getSQLState())) {
+        return true;
       }
     }
     return false;
+  }
+
+  /** Lost race on users.email during sign-up; rolls the transaction back. */
+  private static final class DuplicateEmail extends RuntimeException {
+    DuplicateEmail() {
+      super(null, null, false, false);
+    }
   }
 
   public void resendVerification(@NotBlank String email) { /* TODO: implement this method */ }
@@ -113,14 +122,17 @@ public class AuthService {
     final String email = normalizeEmail(request.email());
     final String rawPassword = request.password() == null ? "" : request.password();
 
-    // The password is checked first, against a dummy hash for unknown addresses. A pending account
-    // answers like a wrong password even with the right one: anyone can sign up an address with a
-    // password of their choice, so "not verified" would tell them the address had no account.
-    // Blocked and deleted accounts may say so: only their owner knows their password.
+    // The password is checked first. Unknown and pending addresses (a pending account has no
+    // password yet) are checked against the in-memory dummy hash, so they cost the same as a wrong
+    // password and answer the same. Blocked and deleted accounts may say so after the right
+    // password: only their owner knows it.
     var userOpt = userRepository.findByEmail(email);
-    boolean passwordMatches = passwordEncoder.matches(rawPassword,
-        userOpt.map(User::getPasswordHash).orElse(dummyHash));
-    if (userOpt.isEmpty() || !passwordMatches || userOpt.get().getAccountStatus() == PENDING) {
+    String hashToCheck = userOpt
+        .filter(u -> u.getAccountStatus() != PENDING && u.getPasswordHash() != null)
+        .map(User::getPasswordHash)
+        .orElse(dummyHash);
+    boolean passwordMatches = passwordEncoder.matches(rawPassword, hashToCheck);
+    if (!passwordMatches || hashToCheck == dummyHash) {
       throw new AuthException("INVALID_CREDENTIALS");
     }
 

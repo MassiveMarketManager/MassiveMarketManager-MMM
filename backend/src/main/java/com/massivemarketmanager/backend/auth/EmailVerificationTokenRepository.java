@@ -13,18 +13,33 @@ public interface EmailVerificationTokenRepository extends JpaRepository<EmailVer
 
   Optional<EmailVerificationToken> findByTokenHash(String tokenHash);
 
-  /** Unused, unexpired attempts of a user. */
-  @Query("select count(t) from EmailVerificationToken t "
-      + "where t.user = :user and t.used = false and t.expiresAt > :now")
-  long countLive(@Param("user") User user, @Param("now") Instant now);
+  /** With the user loaded: used outside a transaction (open-in-view is off). */
+  @Query("select t from EmailVerificationToken t join fetch t.user where t.tokenHash = :tokenHash")
+  Optional<EmailVerificationToken> findByTokenHashWithUser(@Param("tokenHash") String tokenHash);
 
-  /** After a successful verification: every other attempt of the user is void. */
-  @Modifying
-  @Query("delete from EmailVerificationToken t where t.user = :user and t.id <> :keepId")
-  int deleteOtherAttempts(@Param("user") User user, @Param("keepId") Long keepId);
+  /** Unused, unexpired tokens of a user for one purpose. */
+  @Query("select count(t) from EmailVerificationToken t where t.user = :user and t.purpose = :purpose "
+      + "and t.used = false and t.expiresAt > :now")
+  long countLive(@Param("user") User user, @Param("purpose") TokenPurpose purpose, @Param("now") Instant now);
 
-  /** Periodic cleanup of expired tokens (not on the sign-up path). */
+  /** Tokens of a user for one purpose created since the given time (mails sent). */
+  @Query("select count(t) from EmailVerificationToken t where t.user = :user and t.purpose = :purpose "
+      + "and t.createdAt > :since")
+  long countCreatedSince(@Param("user") User user, @Param("purpose") TokenPurpose purpose,
+      @Param("since") Instant since);
+
+  /**
+   * After a successful use: every other unused token of the user for the same purpose becomes
+   * void. The rows are kept, so an older link can still say "already confirmed".
+   */
   @Modifying
-  @Query("delete from EmailVerificationToken t where t.expiresAt < :now")
-  int deleteExpired(@Param("now") Instant now);
+  @Query("update EmailVerificationToken t set t.used = true, t.usedAt = :now where t.user = :user "
+      + "and t.purpose = :purpose and t.id <> :keepId and t.used = false")
+  int voidOtherTokens(@Param("user") User user, @Param("purpose") TokenPurpose purpose,
+      @Param("keepId") Long keepId, @Param("now") Instant now);
+
+  /** Periodic cleanup: tokens older than the retention, which the daily mail limit no longer needs. */
+  @Modifying
+  @Query("delete from EmailVerificationToken t where t.createdAt < :before")
+  int deleteCreatedBefore(@Param("before") Instant before);
 }

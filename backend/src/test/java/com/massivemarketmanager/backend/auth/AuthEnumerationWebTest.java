@@ -3,6 +3,7 @@ package com.massivemarketmanager.backend.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -21,7 +22,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -81,12 +81,13 @@ class AuthEnumerationWebTest {
   void inMemoryUsers() {
     table.clear();
     when(users.findByEmail(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
+    when(users.findByEmailForUpdate(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
     when(users.saveAndFlush(any())).thenAnswer(inv -> {
       User u = inv.getArgument(0);
       table.put(u.getEmail(), u);
       return u;
     });
-    when(verificationService.issueToken(any(), anyString())).thenReturn(Optional.of("token"));
+    when(verificationService.issueToken(any())).thenReturn(Optional.of("token"));
   }
 
   private void known(AccountStatus status) {
@@ -126,9 +127,16 @@ class AuthEnumerationWebTest {
     assertThat(responses).allSatisfy(r -> assertThat(r).endsWith(" -> " + unknown));
   }
 
+  /** Pages handling secret tokens must not leak them to other sites through the Referer header. */
+  @Test
+  void responsesSendNoReferrer() throws Exception {
+    assertThat(call("/api/auth/sign-up", UNKNOWN, "x").getHeader("Referrer-Policy")).isEqualTo("no-referrer");
+  }
+
   /**
-   * The attacker signs an address up with a password of their choice and then signs in with it.
-   * That must not tell a new address from an existing one in any status.
+   * The attacker signs an address up (old clients still send a password, which is ignored) and
+   * then tries to sign in with that password. That must not tell a new address from an existing
+   * one in any status.
    */
   @Test
   void signUpThenSignInWithTheSamePasswordAnswersTheSameForEveryAddress() throws Exception {
@@ -159,8 +167,8 @@ class AuthEnumerationWebTest {
   @Test
   void aLostSignUpRaceAnswersTheSameToo() throws Exception {
     // doThrow: when(...) would call the in-memory answer with a null argument
-    org.mockito.Mockito.doThrow(new DataIntegrityViolationException("dup",
-        new ConstraintViolationException("dup", new SQLException(), "ux_users_email")))
+    doThrow(new DataIntegrityViolationException("dup",
+        new SQLException("duplicate key", "23505")))
         .when(users).saveAndFlush(any());
 
     assertThat(fingerprint(call("/api/auth/sign-up", UNKNOWN, "a new password"))).isEqualTo("202||null|null");

@@ -49,18 +49,33 @@ public class AuthController {
     long remaining = signUpMinDuration.toNanos() - (System.nanoTime() - start);
     if (remaining <= 0) {
       // The work took longer than the minimum, so its duration may differ between cases again.
-      log.warn("Sign-up took {} ms, more than the minimum response time of {} ms",
-          Duration.ofNanos(System.nanoTime() - start).toMillis(), signUpMinDuration.toMillis());
+      // Throttled: anyone can cause slow sign-ups, so the log must not grow with them.
+      slowSignUp.occurred(Duration.ofNanos(System.nanoTime() - start).toMillis() + " ms, minimum "
+          + signUpMinDuration.toMillis() + " ms");
       return CompletableFuture.completedFuture(ResponseEntity.accepted().build());
     }
-    return CompletableFuture.supplyAsync(() -> ResponseEntity.accepted().<Void>build(),
+    return CompletableFuture.supplyAsync(() -> ResponseEntity.accepted().build(),
         CompletableFuture.delayedExecutor(remaining, TimeUnit.NANOSECONDS));
   }
 
-  /** Needs the token from the e-mail and the password chosen at sign-up, see VerificationService. */
+  private final ThrottledWarning slowSignUp =
+      new ThrottledWarning(log, "Sign-up took longer than the minimum response time");
+
+  /**
+   * Confirms the address and sets the password the link holder chooses now; needs the token, the
+   * account's e-mail address and the new password. See VerificationService.verify.
+   */
   @PostMapping("/verify")
   public ResponseEntity<Void> verify(@Valid @RequestBody VerifyRequest request) throws AuthException {
-    verificationService.verify(request.token(), request.password());
+    verificationService.verify(request.token(), request.email(), request.password());
+    return ResponseEntity.noContent().build();
+  }
+
+  /** 204 when the link can be used, otherwise the reason (expired, already confirmed, invalid). */
+  @PostMapping("/verify/check")
+  public ResponseEntity<Void> checkVerificationLink(@Valid @RequestBody VerifyCheckRequest request)
+      throws AuthException {
+    verificationService.check(request.token());
     return ResponseEntity.noContent().build();
   }
 
