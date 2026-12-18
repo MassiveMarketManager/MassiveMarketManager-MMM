@@ -1,9 +1,9 @@
 package com.massivemarketmanager.backend.auth;
 
-import jakarta.validation.constraints.Email;
+import com.massivemarketmanager.backend.user.ValidEmail;
 import jakarta.validation.constraints.NotBlank;
 
 public record ResendVerificationRequest(
-        @NotBlank @Email String email
+    @NotBlank @ValidEmail String email
 ) {
 }

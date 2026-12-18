@@ -1,8 +1,9 @@
 package com.massivemarketmanager.backend.auth;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 public record RefreshRequestDto(
-    @NotBlank String refreshToken
+    @NotBlank @Size(max = 128) String refreshToken // tokens are 43 characters
 ) {
 }

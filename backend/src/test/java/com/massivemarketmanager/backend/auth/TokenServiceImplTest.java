@@ -57,6 +57,11 @@ class TokenServiceImplTest {
 
     assertThat(service.validateAccessToken(token)).isTrue();
     assertThat(service.userIdFromAccessToken(token)).contains(42L);
+
+    // The payload is readable by anyone holding the token: no e-mail address, no role.
+    String payload = new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]),
+        java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(payload).doesNotContain("alice@example.com", "\"email\"", "\"role\"");
   }
 
   @Test

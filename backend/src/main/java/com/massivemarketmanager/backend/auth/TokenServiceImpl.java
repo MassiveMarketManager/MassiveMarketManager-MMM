@@ -65,8 +65,8 @@ public class TokenServiceImpl implements TokenService {
         .subject(String.valueOf(user.getId()))
         .issuedAt(java.util.Date.from(now))
         .expiration(java.util.Date.from(exp))
-        .claim("email", user.getEmail())
-        .claim("role", user.getRole()) // если нужно
+        // No e-mail or role: the token is readable by anyone who holds it, and the server takes
+        // both from the database on every request (JwtTokenFilter).
         .signWith(key(), Jwts.SIG.HS256)
         .compact();
 

@@ -1,0 +1,9 @@
+package com.massivemarketmanager.backend.auth;
+
+/** What an e-mailed token may be used for; tokens of one purpose never work for another. */
+public enum TokenPurpose {
+  /** Confirm the address of a new account and choose its password. */
+  SIGN_UP,
+  /** Choose a new password for an existing account (#220). */
+  PASSWORD_RESET
+}

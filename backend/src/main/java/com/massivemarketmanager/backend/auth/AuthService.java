@@ -1,69 +1,147 @@
 package com.massivemarketmanager.backend.auth;
 
 import com.massivemarketmanager.backend.user.*;
-import jakarta.mail.MessagingException;
+import jakarta.annotation.PostConstruct;
 import jakarta.security.auth.message.AuthException;
 import jakarta.transaction.Transactional;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionOperations;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Locale;
 
 import static com.massivemarketmanager.backend.user.AccountStatus.*;
 
 @Service
 @RequiredArgsConstructor
 public class AuthService {
-  final private UserRepository userRepository;
-  final private UserMapper userMapper;
+
+  private final UserRepository userRepository;
+  private final UserMapper userMapper;
   private final PasswordEncoder passwordEncoder;
-
-  // against timing attacks
-  private static final String DUMMY_BCRYPT = "$2a$10$7EqJtq98hPqEX7fNZaFWoO5XmkVUL8D67qVqXN0G8Z5T9jp/KaF2m";
-
   private final TokenService tokenService;
-
   private final VerificationService verificationService;
 
-  private final MailService mailService;
+  private final AuthMailOutbox mails;
+  private final TransactionOperations transactions;
+  private final Clock clock;
 
-  @Transactional
-  public UserResponseDto register(@Valid SignUpRequestDto request) throws AuthException, MessagingException {
-    final String email = normalizeEmail(request.email());
-    final String rawPassword = request.password() == null ? "" : request.password();
+  /** At most one "someone tried to sign up with your address" notice per account in this period. */
+  static final Duration NOTICE_INTERVAL = Duration.ofDays(1);
 
-    var userOpt = userRepository.findByEmail(email);
-    if (userOpt.isPresent()) {
-      throw new AuthException("USER_ALREADY_EXISTS");
-    }
+  /**
+   * Hash of a random value, made by the current encoder at startup, kept in memory only. Sign-in
+   * checks unknown and pending addresses against it, so they take as long as a wrong password for
+   * an active account, with the same algorithm and cost even after the encoder changes.
+   */
+  private String dummyHash;
 
-    UserRequestDto userRequestDto = new UserRequestDto(email, passwordEncoder.encode(rawPassword));
-
-    var user = userMapper.toEntity(userRequestDto);
-    userRepository.save(user);
-
-    String token = verificationService.issueToken(user);
-    mailService.sendEmailVerification(user.getEmail(), token);
-
-    return userMapper.toResponseDto(user);
+  @PostConstruct
+  void initDummyHash() {
+    dummyHash = passwordEncoder.encode(SecureTokens.generate());
   }
 
-  public void verifyEmail(@NotBlank String token) {}
+  /**
+   * Sign-up only proves access to the mailbox (design D16 of #102); the password is chosen later,
+   * by whoever holds a link from that mailbox (VerificationService.verify). Same outcome for every
+   * address, so sign-up does not reveal which addresses have an account:
+   * <ul>
+   *   <li>new address: pending account without a password, sign-up link by mail;</li>
+   *   <li>pending account: another link unless one is still live (VerificationService); earlier
+   *       links stay valid;</li>
+   *   <li>active account: notice to the owner, at most one per {@link #NOTICE_INTERVAL};</li>
+   *   <li>blocked or deleted account: nothing happens.</li>
+   * </ul>
+   * Mails go into the outbox in the same transaction. The user row is locked without waiting: if
+   * another sign-up of the same address holds it, this one does nothing (that one does the work),
+   * so requests never queue up and their timing cannot depend on the account's state.
+   */
+  public void register(@Valid SignUpRequestDto request) {
+    final String email = EmailAddresses.normalize(request.email());
+    try {
+      transactions.executeWithoutResult(status -> registerInTransaction(email));
+    } catch (DuplicateEmail | PessimisticLockingFailureException _) {
+      // Another sign-up of the same address is running or has just created the account: that one
+      // does the work. Rolled back, nothing is sent for this request.
+    }
+  }
 
-  public void resendVerification(@NotBlank String email) {}
+  private void registerInTransaction(String email) {
+    var existing = userRepository.findByEmailForUpdateNoWait(email);
+    if (existing.isEmpty()) {
+      var user = userMapper.toEntity(new UserRequestDto(email, null));
+      try {
+        // Flush now: a concurrent sign-up for the same address fails here, inside the transaction.
+        userRepository.saveAndFlush(user);
+      } catch (DataIntegrityViolationException e) {
+        // A fresh row can only collide on the e-mail address (no other unique value is set). The
+        // check uses the standard SQLState, not the text of the database message, which depends
+        // on the server's language.
+        if (isUniqueViolation(e)) {
+          throw new DuplicateEmail();
+        }
+        throw e;
+      }
+      verificationService.issueLink(user);
+      return;
+    }
+
+    var user = existing.get();
+    switch (user.getAccountStatus()) {
+      case PENDING -> verificationService.issueLink(user);
+      case ACTIVE -> {
+        Instant now = clock.instant();
+        Instant last = user.getLastSignUpNoticeAt();
+        if (last == null || !last.plus(NOTICE_INTERVAL).isAfter(now)) {
+          user.setLastSignUpNoticeAt(now);
+          mails.signUpNotice(email);
+        }
+      }
+      case BLOCKED, DELETED -> { /* nothing, and nothing visible */ }
+    }
+  }
+
+  /** SQLState 23505: unique_violation (PostgreSQL and the SQL standard). */
+  private static boolean isUniqueViolation(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof java.sql.SQLException sql && "23505".equals(sql.getSQLState())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Lost race on users.email during sign-up; rolls the transaction back. */
+  private static final class DuplicateEmail extends RuntimeException {
+    DuplicateEmail() {
+      super(null, null, false, false);
+    }
+  }
+
+  public void resendVerification(@NotBlank String email) { /* TODO: implement this method */ }
 
   public AuthResponseDto signIn(@Valid SignInRequestDto request) throws AuthException {
-    final String email = normalizeEmail(request.email());
+    final String email = EmailAddresses.normalize(request.email());
     final String rawPassword = request.password() == null ? "" : request.password();
 
+    // The password is checked first. Unknown and pending addresses (a pending account has no
+    // password yet) are checked against the in-memory dummy hash, so they cost the same as a wrong
+    // password and answer the same. Blocked and deleted accounts may say so after the right
+    // password: only their owner knows it.
     var userOpt = userRepository.findByEmail(email);
-    if (userOpt.isEmpty()) {
-      passwordEncoder.matches(rawPassword, DUMMY_BCRYPT);
+    String hashToCheck = userOpt
+        .filter(u -> u.getAccountStatus() != PENDING && u.getPasswordHash() != null)
+        .map(User::getPasswordHash)
+        .orElse(dummyHash);
+    boolean passwordMatches = passwordEncoder.matches(rawPassword, hashToCheck);
+    if (!passwordMatches || hashToCheck == dummyHash) {
       throw new AuthException("INVALID_CREDENTIALS");
     }
 
@@ -72,11 +150,6 @@ public class AuthService {
     if (user.getAccountStatus() == BLOCKED)     throw new AuthException("ACCOUNT_BLOCKED");
     // TODO: add processing logic if profile is safe-deleted
     if (user.getAccountStatus() == DELETED)     throw new AuthException("ACCOUNT_DELETED");
-    if (user.getAccountStatus() == PENDING)     throw new AuthException("ACCOUNT_NOT_VERIFIED");
-
-    if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
-      throw new AuthException("INVALID_CREDENTIALS");
-    }
 
     if (passwordEncoder.upgradeEncoding(user.getPasswordHash())) {
       user.setPasswordHash(passwordEncoder.encode(rawPassword));
@@ -129,7 +202,4 @@ public class AuthService {
     );
   }
 
-  private static String normalizeEmail(String email) {
-    return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
-  }
 }

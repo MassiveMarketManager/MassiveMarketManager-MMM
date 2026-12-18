@@ -1,44 +1,193 @@
 package com.massivemarketmanager.backend.auth;
 
+import com.massivemarketmanager.backend.user.EmailAddresses;
 import com.massivemarketmanager.backend.user.User;
+import com.massivemarketmanager.backend.user.UserRepository;
 import jakarta.security.auth.message.AuthException;
-import jakarta.transaction.Transactional;
-import lombok.RequiredArgsConstructor;
-import org.springframework.stereotype.Service;
-
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 import static com.massivemarketmanager.backend.user.AccountStatus.ACTIVE;
 import static com.massivemarketmanager.backend.user.AccountStatus.PENDING;
 
+/**
+ * Sign-up links (design D16 of #102): a sign-up only proves access to the mailbox; whoever holds
+ * a link from that mailbox chooses the password. Until then the account has no password.
+ *
+ * <p>Invariant: a new link is refused only while the address already has a live one (unexpired,
+ * unused, below the limit of wrong addresses, delivered or still being delivered; a mail given up
+ * on voids its link). So nobody can lock an address out: every live link
+ * is in the owner's inbox and works for the owner, and as soon as none is live, the next sign-up
+ * sends one. Mail per address is bounded by {@link #MAX_LIVE_LINKS} per {@link #TOKEN_LIFETIME}
+ * (at most 6 a day).
+ */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class VerificationService {
-    private final EmailVerificationTokenRepository repo;
 
-    public String issueToken(User user) {
-        repo.cleanupForUser(user, Instant.now());
-        var t = new EmailVerificationToken();
-        t.setToken(UUID.randomUUID().toString());
-        t.setUser(user);
-        t.setExpiresAt(Instant.now().plus(Duration.ofMinutes(15)));
-        repo.save(t);
-        return t.getToken();
+  /** NIST SP 800-63B-4 allows up to 24 h for codes sent by e-mail; shorter limits a leaked link. */
+  static final Duration TOKEN_LIFETIME = Duration.ofHours(8);
+
+  /** Live sign-up links per address. */
+  static final int MAX_LIVE_LINKS = 2;
+
+  /** Wrong e-mail addresses entered with one link before it stops working. */
+  static final int MAX_FAILED_CHECKS = 5;
+
+  /** Tokens are kept this long after creation (for "already confirmed"), then deleted. */
+  static final Duration RETENTION = Duration.ofDays(1);
+
+  private final EmailVerificationTokenRepository repo;
+  private final UserRepository users;
+  private final RefreshTokenRepository refreshTokens;
+  private final PasswordEncoder passwordEncoder;
+  private final TransactionOperations transactions;
+  private final AuthMailOutbox mails;
+  private final Clock clock;
+
+  private final ThrottledWarning limitReached =
+      new ThrottledWarning(log, "Sign-up link limit reached: no new link while one is live");
+
+  /**
+   * Records a sign-up link and queues its mail, unless the address already has
+   * {@link #MAX_LIVE_LINKS} live links. Runs in the caller's transaction, which holds the lock on
+   * the user row. The token itself is generated only when the mail is sent; until then the row
+   * holds the digest of a random value nobody knows.
+   *
+   * @return whether a link was created
+   */
+  public boolean issueLink(User user) {
+    Instant now = clock.instant();
+    if (countLive(user, now) >= MAX_LIVE_LINKS) {
+      limitReached.occurred("user id " + user.getId());
+      return false;
+    }
+    var t = new EmailVerificationToken();
+    t.setTokenHash(SecureTokens.sha256Hex(SecureTokens.generate()));
+    t.setPurpose(TokenPurpose.SIGN_UP);
+    t.setUser(user);
+    t.setCreatedAt(now);
+    t.setExpiresAt(now.plus(TOKEN_LIFETIME));
+    repo.save(t);
+    mails.signUpLink(t);
+    return true;
+  }
+
+  /** Live = usable: the same conditions as {@link #problemWith}, so a dead link holds no slot. */
+  long countLive(User user, Instant now) {
+    return repo.countLive(user, TokenPurpose.SIGN_UP, now, MAX_FAILED_CHECKS);
+  }
+
+  /**
+   * Whether a link can still be used, without using it: lets the page say "expired" or "already
+   * confirmed" before the user types a password. Reveals nothing but the state of a link the
+   * caller already holds.
+   */
+  public void check(String token) throws AuthException {
+    usableToken(token);
+  }
+
+  /**
+   * Confirms the address and sets the password chosen by the link holder.
+   *
+   * <ol>
+   *   <li>The password policy is checked by request validation before this runs.</li>
+   *   <li>The token is looked up (a cheap read): nobody can make the server hash passwords
+   *       without a valid link.</li>
+   *   <li>The e-mail address is compared in a short transaction under the user-row lock, so
+   *       concurrent guesses are counted one by one and the limit of {@link #MAX_FAILED_CHECKS}
+   *       wrong addresses holds. A leaked link alone (synced history, screenshot) is not enough.</li>
+   *   <li>The password is hashed outside any transaction.</li>
+   *   <li>A transaction locks the user row and checks everything again, so two submissions or two
+   *       links cannot both succeed. It sets the password, activates the account, voids the other
+   *       links, revokes any refresh tokens and queues the "account activated" mail.</li>
+   * </ol>
+   */
+  public void verify(String token, String email, String rawPassword) throws AuthException {
+    var t = usableToken(token);
+    Long tokenId = t.getId();
+    Long userId = t.getUser().getId();
+    String address = EmailAddresses.normalize(email);
+
+    AuthException addressProblem = transactions.execute(status -> {
+      var user = users.findByIdForUpdate(userId).orElseThrow();
+      var fresh = repo.findById(tokenId).orElse(null);
+      AuthException problem = problemWith(fresh, user, clock.instant());
+      if (problem != null) {
+        return problem;
+      }
+      if (!address.equals(user.getEmail())) {
+        fresh.setFailedChecks(fresh.getFailedChecks() + 1); // committed: this method returns, not throws
+        return new AuthException("INVALID_LINK_OR_EMAIL");
+      }
+      return null;
+    });
+    if (addressProblem != null) {
+      throw addressProblem;
     }
 
-    @Transactional
-    public void verify(String token) throws AuthException {
-        var t = repo.findByToken(token).orElseThrow(() -> new AuthException("INVALID_TOKEN"));
-        if (t.isUsed() || t.getExpiresAt().isBefore(Instant.now())) throw new AuthException("TOKEN_EXPIRED");
-        var u = t.getUser();
-        // Only a pending account is activated: a still valid link must not lift a block or undo a deletion.
-        if (u.getAccountStatus() != PENDING) throw new AuthException("INVALID_TOKEN");
-        u.setAccountStatus(ACTIVE);
-        t.setUsed(true);
-        t.setUsedAt(Instant.now());
-        // сохранение сделает JPA в транзакции
+    String passwordHash = passwordEncoder.encode(rawPassword);
+
+    AuthException failure = transactions.execute(status -> {
+      var user = users.findByIdForUpdate(userId).orElseThrow();
+      var fresh = repo.findById(tokenId).orElse(null);
+      AuthException problem = problemWith(fresh, user, clock.instant());
+      if (problem != null) {
+        return problem;
+      }
+      Instant now = clock.instant();
+      user.setPasswordHash(passwordHash);
+      user.setAccountStatus(ACTIVE);
+      fresh.setUsed(true);
+      fresh.setUsedAt(now);
+      repo.voidOtherTokens(user, TokenPurpose.SIGN_UP, tokenId, now);
+      refreshTokens.revokeAllByUserId(userId); // none should exist; cheap insurance
+      mails.accountActivated(user.getEmail());
+      return null;
+    });
+    if (failure != null) {
+      throw failure;
     }
+  }
+
+  private EmailVerificationToken usableToken(String token) throws AuthException {
+    var t = repo.findByTokenHashWithUser(SecureTokens.sha256Hex(token == null ? "" : token)).orElse(null);
+    AuthException problem = problemWith(t, t == null ? null : t.getUser(), clock.instant());
+    if (problem != null) {
+      throw problem;
+    }
+    return t;
+  }
+
+  /** Why a sign-up link cannot be used now, or null. Codes only for the holder of the link. */
+  private static AuthException problemWith(EmailVerificationToken t, User user, Instant now) {
+    if (t == null || t.getPurpose() != TokenPurpose.SIGN_UP || t.getFailedChecks() >= MAX_FAILED_CHECKS) {
+      return new AuthException("INVALID_LINK");
+    }
+    if (user.getAccountStatus() == ACTIVE && t.isUsed()) {
+      return new AuthException("ALREADY_CONFIRMED"); // "sign in instead"
+    }
+    if (t.isUsed() || user.getAccountStatus() != PENDING) {
+      return new AuthException("INVALID_LINK");
+    }
+    if (t.getExpiresAt().isBefore(now)) {
+      return new AuthException("LINK_EXPIRED");
+    }
+    return null;
+  }
+
+  @Scheduled(fixedDelayString = "PT1H", initialDelayString = "PT5M")
+  @Transactional
+  public void deleteOldTokens() {
+    repo.deleteCreatedBefore(clock.instant().minus(RETENTION));
+  }
 }
-
