@@ -61,6 +61,11 @@ class AuthEnumerationWebTest {
     TransactionOperations transactionOperations() {
       return TransactionOperations.withoutTransaction();
     }
+
+    @Bean
+    java.time.Clock clock() {
+      return java.time.Clock.systemUTC();
+    }
   }
 
   private static final String KNOWN = "known@example.com";
@@ -74,6 +79,7 @@ class AuthEnumerationWebTest {
   @MockitoBean VerificationService verificationService;
   @MockitoBean TokenService tokenService;
   @MockitoBean CurrentUserService currentUserService;
+  @MockitoBean AuthMailOutbox mails;
 
   private final Map<String, User> table = new HashMap<>();
 
@@ -81,13 +87,13 @@ class AuthEnumerationWebTest {
   void inMemoryUsers() {
     table.clear();
     when(users.findByEmail(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
-    when(users.findByEmailForUpdate(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
+    when(users.findByEmailForUpdateNoWait(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
     when(users.saveAndFlush(any())).thenAnswer(inv -> {
       User u = inv.getArgument(0);
       table.put(u.getEmail(), u);
       return u;
     });
-    when(verificationService.issueToken(any())).thenReturn(Optional.of("token"));
+    when(verificationService.issueLink(any())).thenReturn(true);
   }
 
   private void known(AccountStatus status) {
@@ -184,5 +190,22 @@ class AuthEnumerationWebTest {
       assertThat(fingerprint(call("/api/auth/sign-in", KNOWN, "a wrong password")))
           .as(status.name()).isEqualTo(unknown);
     }
+  }
+  /** A failure inside sign-up is answered like a success (no 500 that only some addresses get). */
+  @Test
+  void aFailingSignUpAnswersTheSameToo() throws Exception {
+    org.mockito.Mockito.doThrow(new org.springframework.dao.DataAccessResourceFailureException("db down"))
+        .when(users).findByEmailForUpdateNoWait(anyString());
+
+    assertThat(fingerprint(call("/api/auth/sign-up", UNKNOWN, "x"))).isEqualTo("202||null|null");
+  }
+
+  /** Bodies of the auth endpoints are tiny; a large one is refused before JSON parsing. */
+  @Test
+  void oversizedAuthRequestsAreRefused() throws Exception {
+    String big = "{\"email\":\"" + "a".repeat(20_000) + "@example.com\"}";
+    int status = mvc.perform(post("/api/auth/sign-up").contentType(MediaType.APPLICATION_JSON).content(big))
+        .andReturn().getResponse().getStatus();
+    assertThat(status).isEqualTo(413);
   }
 }

@@ -27,15 +27,17 @@ public class AuthController {
 
   /**
    * Shortest time a sign-up takes to answer (application.properties). A new address costs a few
-   * database writes more than an existing one (measured: about 76 ms vs 71 ms with 2-3 ms jitter),
-   * enough to tell them apart statistically; answering never earlier than this hides the difference.
+   * database writes more than an existing one, which is measurable; answering never earlier than
+   * this hides the difference. Re-measure whenever the sign-up path changes.
    */
   @Value("${app.auth.sign-up-min-duration}")
   private Duration signUpMinDuration;
 
   /**
-   * Always 202 with an empty body, whether the address is new, pending, active, blocked or deleted:
-   * the response must not reveal which addresses have an account (see AuthService.register).
+   * Always 202 with an empty body, whether the address is new, pending, active, blocked or deleted,
+   * and also when the work fails: the response must not reveal which addresses have an account
+   * (see AuthService.register). A failure is logged (throttled, without the address); the user
+   * simply gets no mail and can sign up again.
    *
    * <p>The remaining time up to the minimum is waited asynchronously: the request thread and the
    * database connection are released at once (open-in-view is off), only a timer completes the
@@ -45,7 +47,11 @@ public class AuthController {
   @PostMapping("/sign-up")
   public CompletableFuture<ResponseEntity<Void>> signUp(@Valid @RequestBody SignUpRequestDto request) {
     long start = System.nanoTime();
-    authService.register(request);
+    try {
+      authService.register(request);
+    } catch (RuntimeException e) {
+      signUpFailed.occurred(e.getClass().getSimpleName());
+    }
     long remaining = signUpMinDuration.toNanos() - (System.nanoTime() - start);
     if (remaining <= 0) {
       // The work took longer than the minimum, so its duration may differ between cases again.
@@ -60,6 +66,8 @@ public class AuthController {
 
   private final ThrottledWarning slowSignUp =
       new ThrottledWarning(log, "Sign-up took longer than the minimum response time");
+  private final ThrottledWarning signUpFailed =
+      new ThrottledWarning(log, "Sign-up failed; answered like a successful one");
 
   /**
    * Confirms the address and sets the password the link holder chooses now; needs the token, the

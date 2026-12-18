@@ -1,6 +1,6 @@
 package com.massivemarketmanager.backend.auth;
 
-import jakarta.validation.constraints.Email;
+import com.massivemarketmanager.backend.user.ValidEmail;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
@@ -11,7 +11,7 @@ import jakarta.validation.constraints.Size;
  */
 public record VerifyRequest(
     @NotBlank @Size(max = 128) String token,
-    @NotBlank @Email @Size(max = 254) String email,
+    @NotBlank @ValidEmail String email,
     @NotBlank @Size(min = 8, max = 72) String password
 ) {
 }

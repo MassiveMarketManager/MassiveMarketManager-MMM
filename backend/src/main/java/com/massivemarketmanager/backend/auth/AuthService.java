@@ -1,7 +1,5 @@
 package com.massivemarketmanager.backend.auth;
 
-import com.massivemarketmanager.backend.auth.AuthMailEvents.SignUpAttemptOnExistingAccount;
-import com.massivemarketmanager.backend.auth.AuthMailEvents.VerificationMailRequested;
 import com.massivemarketmanager.backend.user.*;
 import jakarta.annotation.PostConstruct;
 import jakarta.security.auth.message.AuthException;
@@ -9,15 +7,15 @@ import jakarta.transaction.Transactional;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Locale;
 
 import static com.massivemarketmanager.backend.user.AccountStatus.*;
 
@@ -31,8 +29,12 @@ public class AuthService {
   private final TokenService tokenService;
   private final VerificationService verificationService;
 
-  private final ApplicationEventPublisher events;
+  private final AuthMailOutbox mails;
   private final TransactionOperations transactions;
+  private final Clock clock;
+
+  /** At most one "someone tried to sign up with your address" notice per account in this period. */
+  static final Duration NOTICE_INTERVAL = Duration.ofDays(1);
 
   /**
    * Hash of a random value, made by the current encoder at startup, kept in memory only. Sign-in
@@ -52,25 +54,27 @@ public class AuthService {
    * address, so sign-up does not reveal which addresses have an account:
    * <ul>
    *   <li>new address: pending account without a password, sign-up link by mail;</li>
-   *   <li>pending account: another link, within the per-address limits; earlier links stay valid;</li>
-   *   <li>active account: notice to the owner, at most one per address per 15 minutes;</li>
+   *   <li>pending account: another link unless one is still live (VerificationService); earlier
+   *       links stay valid;</li>
+   *   <li>active account: notice to the owner, at most one per {@link #NOTICE_INTERVAL};</li>
    *   <li>blocked or deleted account: nothing happens.</li>
    * </ul>
-   * The user row is locked for the transaction, so concurrent sign-ups of one address are counted
-   * correctly against the limits.
+   * Mails go into the outbox in the same transaction. The user row is locked without waiting: if
+   * another sign-up of the same address holds it, this one does nothing (that one does the work),
+   * so requests never queue up and their timing cannot depend on the account's state.
    */
   public void register(@Valid SignUpRequestDto request) {
-    final String email = normalizeEmail(request.email());
+    final String email = EmailAddresses.normalize(request.email());
     try {
       transactions.executeWithoutResult(status -> registerInTransaction(email));
-    } catch (DuplicateEmail _) {
-      // A concurrent sign-up for the same new address won the race: the address exists now, which
-      // is the "existing address" case. Rolled back, so no mail is sent for this attempt.
+    } catch (DuplicateEmail | PessimisticLockingFailureException _) {
+      // Another sign-up of the same address is running or has just created the account: that one
+      // does the work. Rolled back, nothing is sent for this request.
     }
   }
 
   private void registerInTransaction(String email) {
-    var existing = userRepository.findByEmailForUpdate(email);
+    var existing = userRepository.findByEmailForUpdateNoWait(email);
     if (existing.isEmpty()) {
       var user = userMapper.toEntity(new UserRequestDto(email, null));
       try {
@@ -85,16 +89,21 @@ public class AuthService {
         }
         throw e;
       }
-      verificationService.issueToken(user)
-          .ifPresent(token -> events.publishEvent(new VerificationMailRequested(email, token)));
+      verificationService.issueLink(user);
       return;
     }
 
     var user = existing.get();
     switch (user.getAccountStatus()) {
-      case PENDING -> verificationService.issueToken(user)
-          .ifPresent(token -> events.publishEvent(new VerificationMailRequested(email, token)));
-      case ACTIVE -> events.publishEvent(new SignUpAttemptOnExistingAccount(email));
+      case PENDING -> verificationService.issueLink(user);
+      case ACTIVE -> {
+        Instant now = clock.instant();
+        Instant last = user.getLastSignUpNoticeAt();
+        if (last == null || !last.plus(NOTICE_INTERVAL).isAfter(now)) {
+          user.setLastSignUpNoticeAt(now);
+          mails.signUpNotice(email);
+        }
+      }
       case BLOCKED, DELETED -> { /* nothing, and nothing visible */ }
     }
   }
@@ -119,7 +128,7 @@ public class AuthService {
   public void resendVerification(@NotBlank String email) { /* TODO: implement this method */ }
 
   public AuthResponseDto signIn(@Valid SignInRequestDto request) throws AuthException {
-    final String email = normalizeEmail(request.email());
+    final String email = EmailAddresses.normalize(request.email());
     final String rawPassword = request.password() == null ? "" : request.password();
 
     // The password is checked first. Unknown and pending addresses (a pending account has no
@@ -193,7 +202,4 @@ public class AuthService {
     );
   }
 
-  private static String normalizeEmail(String email) {
-    return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
-  }
 }

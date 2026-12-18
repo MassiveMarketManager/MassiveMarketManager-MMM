@@ -3,6 +3,7 @@ package com.massivemarketmanager.backend.user;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.massivemarketmanager.backend.balance.Balance;
 import jakarta.persistence.*;
+import java.time.Instant;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -80,6 +81,10 @@ public class User {
 
     @Column(name = "latest_login")
     private LocalDateTime latestLogin;
+
+    /** Last "someone tried to sign up with your address" notice; at most one per day. */
+    @Column(name = "last_sign_up_notice_at")
+    private Instant lastSignUpNoticeAt;
 
     @Version
     private Long version;

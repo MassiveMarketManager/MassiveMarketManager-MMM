@@ -22,12 +22,6 @@ public interface EmailVerificationTokenRepository extends JpaRepository<EmailVer
       + "and t.used = false and t.expiresAt > :now")
   long countLive(@Param("user") User user, @Param("purpose") TokenPurpose purpose, @Param("now") Instant now);
 
-  /** Tokens of a user for one purpose created since the given time (mails sent). */
-  @Query("select count(t) from EmailVerificationToken t where t.user = :user and t.purpose = :purpose "
-      + "and t.createdAt > :since")
-  long countCreatedSince(@Param("user") User user, @Param("purpose") TokenPurpose purpose,
-      @Param("since") Instant since);
-
   /**
    * After a successful use: every other unused token of the user for the same purpose becomes
    * void. The rows are kept, so an older link can still say "already confirmed".
@@ -38,7 +32,7 @@ public interface EmailVerificationTokenRepository extends JpaRepository<EmailVer
   int voidOtherTokens(@Param("user") User user, @Param("purpose") TokenPurpose purpose,
       @Param("keepId") Long keepId, @Param("now") Instant now);
 
-  /** Periodic cleanup: tokens older than the retention, which the daily mail limit no longer needs. */
+  /** Periodic clean-up: tokens older than the retention ("already confirmed" for older links). */
   @Modifying
   @Query("delete from EmailVerificationToken t where t.createdAt < :before")
   int deleteCreatedBefore(@Param("before") Instant before);

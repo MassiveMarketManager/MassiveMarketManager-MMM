@@ -76,21 +76,6 @@ class EmailVerificationTokenRepositoryTest {
   }
 
   @Test
-  void countCreatedSinceCountsOnlyThatUserAndPurposeInTheWindow() {
-    var alice = user("alice@example.com");
-    var bob = user("bob@example.com");
-    token(alice, "a-today-1", SIGN_UP, NOW.minusSeconds(3600), NOW.minusSeconds(1), true);
-    token(alice, "a-today-2", SIGN_UP, NOW, NOW.plusSeconds(600), false);
-    token(alice, "a-yesterday", SIGN_UP, NOW.minusSeconds(25 * 3600), NOW.minusSeconds(24 * 3600), false);
-    token(alice, "a-reset", PASSWORD_RESET, NOW, NOW.plusSeconds(600), false);
-    live(bob, "b-today");
-    flushAndClear();
-
-    assertThat(underTest.countCreatedSince(alice, SIGN_UP, NOW.minusSeconds(24 * 3600))).isEqualTo(2);
-    assertThat(underTest.countCreatedSince(bob, SIGN_UP, NOW.minusSeconds(24 * 3600))).isEqualTo(1);
-  }
-
-  @Test
   void voidOtherTokensKeepsTheGivenOneAndLeavesOtherUsersAndPurposesAlone() {
     var alice = user("alice@example.com");
     var bob = user("bob@example.com");

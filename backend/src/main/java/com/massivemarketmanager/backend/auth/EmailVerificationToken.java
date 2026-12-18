@@ -13,7 +13,7 @@ import java.time.Instant;
 @AllArgsConstructor
 @NoArgsConstructor
 @Builder
-@ToString
+@ToString(exclude = {"tokenHash", "user"}) // no secret material, no lazy load in a log line
 @Entity
 @Table(name = "email_verification_tokens",
         indexes = {@Index(name = "ux_evt_token_hash", columnList = "token_hash", unique = true),

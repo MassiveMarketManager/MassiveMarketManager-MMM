@@ -1,16 +1,14 @@
 package com.massivemarketmanager.backend.auth;
 
-import com.massivemarketmanager.backend.auth.AuthMailEvents.AccountActivated;
+import com.massivemarketmanager.backend.user.EmailAddresses;
 import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserRepository;
 import jakarta.security.auth.message.AuthException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Locale;
-import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -23,59 +21,64 @@ import static com.massivemarketmanager.backend.user.AccountStatus.PENDING;
 /**
  * Sign-up links (design D16 of #102): a sign-up only proves access to the mailbox; whoever holds
  * a link from that mailbox chooses the password. Until then the account has no password.
+ *
+ * <p>Invariant: a new link is refused only while the address already has a live one (unexpired,
+ * unused, delivered or still being delivered). So nobody can lock an address out: every live link
+ * is in the owner's inbox and works for the owner, and as soon as none is live, the next sign-up
+ * sends one. Mail per address is bounded by {@link #MAX_LIVE_LINKS} per {@link #TOKEN_LIFETIME}
+ * (at most 6 a day).
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class VerificationService {
 
-  /** Long enough for slow mail and typing a password; NIST SP 800-63B-4 allows up to 24 h. */
-  static final Duration TOKEN_LIFETIME = Duration.ofMinutes(60);
+  /** NIST SP 800-63B-4 allows up to 24 h for codes sent by e-mail; shorter limits a leaked link. */
+  static final Duration TOKEN_LIFETIME = Duration.ofHours(8);
 
-  /**
-   * Live sign-up links per address. Beyond this no new link is created and none is evicted. This
-   * only limits mail: every unexpired link in the owner's inbox works for the owner, also links
-   * that someone else triggered, so nobody can lock an address out.
-   */
-  static final int MAX_LIVE_ATTEMPTS = 3;
-
-  /** Sign-up mails per address and day, so nobody can flood an inbox. */
-  static final int MAX_MAILS_PER_DAY = 6;
+  /** Live sign-up links per address. */
+  static final int MAX_LIVE_LINKS = 2;
 
   /** Wrong e-mail addresses entered with one link before it stops working. */
   static final int MAX_FAILED_CHECKS = 5;
 
+  /** Tokens are kept this long after creation (for "already confirmed"), then deleted. */
+  static final Duration RETENTION = Duration.ofDays(1);
+
   private final EmailVerificationTokenRepository repo;
   private final UserRepository users;
+  private final RefreshTokenRepository refreshTokens;
   private final PasswordEncoder passwordEncoder;
   private final TransactionOperations transactions;
-  private final ApplicationEventPublisher events;
+  private final AuthMailOutbox mails;
+  private final Clock clock;
 
   private final ThrottledWarning limitReached =
-      new ThrottledWarning(log, "Sign-up mail limit reached: no new link");
+      new ThrottledWarning(log, "Sign-up link limit reached: no new link while one is live");
 
   /**
-   * Records a sign-up attempt and returns the token for the mail, or empty when the address
-   * already has {@link #MAX_LIVE_ATTEMPTS} live links or got {@link #MAX_MAILS_PER_DAY} mails in
-   * the last day. Only the token's SHA-256 is stored. Runs inside the caller's transaction, which
-   * holds the lock on the user row.
+   * Records a sign-up link and queues its mail, unless the address already has
+   * {@link #MAX_LIVE_LINKS} live links. Runs in the caller's transaction, which holds the lock on
+   * the user row. The token itself is generated only when the mail is sent; until then the row
+   * holds the digest of a random value nobody knows.
+   *
+   * @return whether a link was created
    */
-  public Optional<String> issueToken(User user) {
-    Instant now = Instant.now();
-    if (repo.countLive(user, TokenPurpose.SIGN_UP, now) >= MAX_LIVE_ATTEMPTS
-        || repo.countCreatedSince(user, TokenPurpose.SIGN_UP, now.minus(Duration.ofDays(1))) >= MAX_MAILS_PER_DAY) {
+  public boolean issueLink(User user) {
+    Instant now = clock.instant();
+    if (repo.countLive(user, TokenPurpose.SIGN_UP, now) >= MAX_LIVE_LINKS) {
       limitReached.occurred("user id " + user.getId());
-      return Optional.empty();
+      return false;
     }
-    String token = SecureTokens.generate();
     var t = new EmailVerificationToken();
-    t.setTokenHash(SecureTokens.sha256Hex(token));
+    t.setTokenHash(SecureTokens.sha256Hex(SecureTokens.generate()));
     t.setPurpose(TokenPurpose.SIGN_UP);
     t.setUser(user);
     t.setCreatedAt(now);
     t.setExpiresAt(now.plus(TOKEN_LIFETIME));
     repo.save(t);
-    return Optional.of(token);
+    mails.signUpLink(t);
+    return true;
   }
 
   /**
@@ -90,37 +93,59 @@ public class VerificationService {
   /**
    * Confirms the address and sets the password chosen by the link holder.
    *
-   * <p>Order matters: the password policy is checked by request validation before this runs; the
-   * token is looked up first (a cheap read), so nobody can make the server hash passwords without
-   * a valid link; the password is hashed outside the transaction; the transaction then locks the
-   * user row and checks everything again, so two submissions or two links cannot both succeed.
-   *
-   * <p>The e-mail address must be entered too and must match the account: a link that leaked
-   * without the mailbox (synced history, screenshot, URL scanners) is useless on its own. After
-   * {@link #MAX_FAILED_CHECKS} wrong addresses the link stops working.
+   * <ol>
+   *   <li>The password policy is checked by request validation before this runs.</li>
+   *   <li>The token is looked up (a cheap read): nobody can make the server hash passwords
+   *       without a valid link.</li>
+   *   <li>The e-mail address is compared in a short transaction under the user-row lock, so
+   *       concurrent guesses are counted one by one and the limit of {@link #MAX_FAILED_CHECKS}
+   *       wrong addresses holds. A leaked link alone (synced history, screenshot) is not enough.</li>
+   *   <li>The password is hashed outside any transaction.</li>
+   *   <li>A transaction locks the user row and checks everything again, so two submissions or two
+   *       links cannot both succeed. It sets the password, activates the account, voids the other
+   *       links, revokes any refresh tokens and queues the "account activated" mail.</li>
+   * </ol>
    */
   public void verify(String token, String email, String rawPassword) throws AuthException {
     var t = usableToken(token);
-    if (!normalizeEmail(email).equals(t.getUser().getEmail())) {
-      recordFailedCheck(t.getId());
-      throw new AuthException("INVALID_LINK_OR_EMAIL");
+    Long tokenId = t.getId();
+    Long userId = t.getUser().getId();
+    String address = EmailAddresses.normalize(email);
+
+    AuthException addressProblem = transactions.execute(status -> {
+      var user = users.findByIdForUpdate(userId).orElseThrow();
+      var fresh = repo.findById(tokenId).orElse(null);
+      AuthException problem = problemWith(fresh, user, clock.instant());
+      if (problem != null) {
+        return problem;
+      }
+      if (!address.equals(user.getEmail())) {
+        fresh.setFailedChecks(fresh.getFailedChecks() + 1); // committed: this method returns, not throws
+        return new AuthException("INVALID_LINK_OR_EMAIL");
+      }
+      return null;
+    });
+    if (addressProblem != null) {
+      throw addressProblem;
     }
 
     String passwordHash = passwordEncoder.encode(rawPassword);
 
     AuthException failure = transactions.execute(status -> {
-      var user = users.findByIdForUpdate(t.getUser().getId()).orElseThrow();
-      var fresh = repo.findById(t.getId()).orElse(null);
-      AuthException problem = problemWith(fresh, user, Instant.now());
+      var user = users.findByIdForUpdate(userId).orElseThrow();
+      var fresh = repo.findById(tokenId).orElse(null);
+      AuthException problem = problemWith(fresh, user, clock.instant());
       if (problem != null) {
         return problem;
       }
+      Instant now = clock.instant();
       user.setPasswordHash(passwordHash);
       user.setAccountStatus(ACTIVE);
       fresh.setUsed(true);
-      fresh.setUsedAt(Instant.now());
-      repo.voidOtherTokens(user, TokenPurpose.SIGN_UP, fresh.getId(), Instant.now());
-      events.publishEvent(new AccountActivated(user.getEmail()));
+      fresh.setUsedAt(now);
+      repo.voidOtherTokens(user, TokenPurpose.SIGN_UP, tokenId, now);
+      refreshTokens.revokeAllByUserId(userId); // none should exist; cheap insurance
+      mails.accountActivated(user.getEmail());
       return null;
     });
     if (failure != null) {
@@ -130,7 +155,7 @@ public class VerificationService {
 
   private EmailVerificationToken usableToken(String token) throws AuthException {
     var t = repo.findByTokenHashWithUser(SecureTokens.sha256Hex(token == null ? "" : token)).orElse(null);
-    AuthException problem = problemWith(t, t == null ? null : t.getUser(), Instant.now());
+    AuthException problem = problemWith(t, t == null ? null : t.getUser(), clock.instant());
     if (problem != null) {
       throw problem;
     }
@@ -154,19 +179,9 @@ public class VerificationService {
     return null;
   }
 
-  private void recordFailedCheck(Long tokenId) {
-    transactions.executeWithoutResult(status ->
-        repo.findById(tokenId).ifPresent(t -> t.setFailedChecks(t.getFailedChecks() + 1)));
-  }
-
-  private static String normalizeEmail(String email) {
-    return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
-  }
-
-  /** Tokens are kept for a day (daily mail limit, "already confirmed"), then removed here. */
   @Scheduled(fixedDelayString = "PT1H", initialDelayString = "PT5M")
   @Transactional
   public void deleteOldTokens() {
-    repo.deleteCreatedBefore(Instant.now().minus(Duration.ofDays(1)));
+    repo.deleteCreatedBefore(clock.instant().minus(RETENTION));
   }
 }
