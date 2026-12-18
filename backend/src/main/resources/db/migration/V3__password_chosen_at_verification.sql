@@ -16,7 +16,8 @@ ALTER TABLE email_verification_tokens ALTER COLUMN purpose DROP DEFAULT;
 ALTER TABLE email_verification_tokens
     ADD CONSTRAINT ck_evt_purpose CHECK (purpose IN ('SIGN_UP', 'PASSWORD_RESET'));
 
--- When the attempt was made: mails per address and day are limited, so rows are kept for a day.
+-- When the link was created: rows are kept for a day after that, so an older link of a confirmed
+-- account can still answer "already confirmed", then deleted.
 ALTER TABLE email_verification_tokens
     ADD COLUMN created_at timestamp(6) with time zone NOT NULL DEFAULT now();
 ALTER TABLE email_verification_tokens ALTER COLUMN created_at DROP DEFAULT;
