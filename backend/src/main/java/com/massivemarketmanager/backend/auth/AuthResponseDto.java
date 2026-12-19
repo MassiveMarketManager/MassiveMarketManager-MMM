@@ -9,4 +9,10 @@ public record AuthResponseDto(
         long expiresIn,          // сек
         UserSummaryDto user
 ) {
+  /** Never prints the tokens. */
+  @Override
+  public String toString() {
+    return "AuthResponseDto[accessToken=<redacted>, refreshToken=<redacted>, tokenType=" + tokenType
+        + ", expiresIn=" + expiresIn + "]";
+  }
 }

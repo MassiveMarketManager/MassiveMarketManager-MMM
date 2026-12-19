@@ -1,20 +1,44 @@
 package com.massivemarketmanager.backend.exception;
 
 import jakarta.security.auth.message.AuthException;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.BindException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
+import java.io.IOException;
 import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    @ExceptionHandler(AuthException.class)
-    public ResponseEntity<Map<String, String>> handleAuth(AuthException ex) {
-        return ResponseEntity
-                .status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("error", ex.getMessage()));
-    }
+  @ExceptionHandler(AuthException.class)
+  public ResponseEntity<Map<String, String>> handleAuth(AuthException ex) {
+    // Wrong e-mail or password is "not authenticated"; the other codes are client errors.
+    HttpStatus status = "INVALID_CREDENTIALS".equals(ex.getMessage())
+        ? HttpStatus.UNAUTHORIZED
+        : HttpStatus.BAD_REQUEST;
+    return ResponseEntity
+        .status(status)
+        .body(Map.of("error", ex.getMessage()));
+  }
+
+  /**
+   * Client errors whose messages contain values from the request: 400 with the usual minimal error
+   * body, and nothing logged. Spring's default resolver logs each resolved exception's message at
+   * WARN, and these messages quote the rejected value (for a sign-in or verification request: the
+   * user's password; for a malformed body: a piece of it; for a parameter: its value). The other
+   * request errors keep Spring's default handling and logging, which contains no request values,
+   * and server errors stay visible.
+   */
+  @ExceptionHandler({BindException.class, HttpMessageNotReadableException.class,
+      HandlerMethodValidationException.class, MethodArgumentTypeMismatchException.class})
+  public void handleInvalidRequest(HttpServletResponse response) throws IOException {
+    response.sendError(HttpStatus.BAD_REQUEST.value());
+  }
 }

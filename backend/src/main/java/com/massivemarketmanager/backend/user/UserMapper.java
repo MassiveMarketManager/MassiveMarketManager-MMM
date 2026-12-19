@@ -5,7 +5,6 @@ import org.mapstruct.*;
 
 import java.util.List;
 import java.util.Collection;
-import java.util.Locale;
 
 import static org.mapstruct.ReportingPolicy.IGNORE;
 
@@ -36,8 +35,7 @@ public interface UserMapper {
     // ===== helpers =====
     @Named("normalizeEmail")
     default String normalizeEmail(String email) {
-        if (email == null) return null;
-        String v = email.trim();
-        return v.isEmpty() ? null : v.toLowerCase(Locale.ROOT);
+        String v = EmailAddresses.normalize(email); // the one normalisation used everywhere
+        return v.isEmpty() ? null : v;
     }
 }
