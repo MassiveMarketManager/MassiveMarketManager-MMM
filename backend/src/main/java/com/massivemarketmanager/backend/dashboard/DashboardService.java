@@ -4,6 +4,7 @@ import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -37,6 +38,8 @@ public class DashboardService {
         return stats;
     }
 
+    /** Reads the lazy balances, so it needs its own transaction (open-in-view is off). */
+    @Transactional(readOnly = true)
     public Map<String, Object> getUserBalances(Long userId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new RuntimeException("User not found"));

@@ -27,6 +27,9 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class TokenServiceImpl implements TokenService {
 
+  /** Marks a JWT as an access token of this API, so a token signed for another purpose is refused. */
+  static final String ACCESS_AUDIENCE = "mmm-api";
+
   private final RefreshTokenRepository refreshRepo;
 
   @Value("${security.jwt.secret}")          // JWT_SECRET: base64url, at least 32 bytes
@@ -58,11 +61,12 @@ public class TokenServiceImpl implements TokenService {
     String token = Jwts.builder()
         .id(UUID.randomUUID().toString())
         .issuer(issuer)
+        .audience().add(ACCESS_AUDIENCE).and()
         .subject(String.valueOf(user.getId()))
         .issuedAt(java.util.Date.from(now))
         .expiration(java.util.Date.from(exp))
-        .claim("email", user.getEmail())
-        .claim("role", user.getRole()) // если нужно
+        // No e-mail or role: the token is readable by anyone who holds it, and the server takes
+        // both from the database on every request (JwtTokenFilter).
         .signWith(key(), Jwts.SIG.HS256)
         .compact();
 
@@ -94,18 +98,36 @@ public class TokenServiceImpl implements TokenService {
 
   @Override
   public boolean validateAccessToken(String token) {
-    try {
-      Jwts.parser().verifyWith(key()).build().parseSignedClaims(token);
-      return true;
-    } catch (JwtException | IllegalArgumentException e) {
-      return false;
-    }
+    return userIdFromAccessToken(token).isPresent();
   }
 
   @Override
-  public Long getUserIdFromAccess(String token) {
-    var claims = Jwts.parser().verifyWith(key()).build().parseSignedClaims(token).getPayload();
-    return Long.parseLong(claims.getSubject());
+  public Optional<Long> userIdFromAccessToken(String token) {
+    try {
+      return Optional.of(Long.parseLong(parse(token).getSubject()));
+    } catch (JwtException | IllegalArgumentException e) { // incl. NumberFormatException
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Verifies signature, expiry, issuer and audience. Only HS256 is accepted: the key is long
+   * enough for HS384/HS512 too, and jjwt would otherwise accept any of them. A token without an
+   * expiry is rejected (jjwt alone would treat it as never expiring).
+   */
+  private Claims parse(String token) {
+    Claims claims = Jwts.parser()
+        .sig().clear().add(Jwts.SIG.HS256).and()
+        .verifyWith(key())
+        .requireIssuer(issuer)
+        .requireAudience(ACCESS_AUDIENCE)
+        .build()
+        .parseSignedClaims(token)
+        .getPayload();
+    if (claims.getExpiration() == null) {
+      throw new UnsupportedJwtException("Access tokens must have an expiry");
+    }
+    return claims;
   }
 
   @Override

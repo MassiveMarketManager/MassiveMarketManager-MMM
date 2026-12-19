@@ -1,0 +1,218 @@
+package com.massivemarketmanager.backend.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
+import com.massivemarketmanager.backend.config.PasswordConfig;
+import com.massivemarketmanager.backend.config.SecurityConfig;
+import com.massivemarketmanager.backend.user.AccountStatus;
+import com.massivemarketmanager.backend.user.CurrentUserService;
+import com.massivemarketmanager.backend.user.User;
+import com.massivemarketmanager.backend.user.UserMapperImpl;
+import com.massivemarketmanager.backend.user.UserRepository;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration;
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterAutoConfiguration;
+import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionOperations;
+
+/**
+ * Sign-up and sign-in through the real controller, service, password encoder and error handler:
+ * the HTTP response must be identical whether an address is unknown or belongs to an account in
+ * any status, also when the two are chained. The user table is an in-memory map, verification
+ * tokens are mocked.
+ */
+@WebMvcTest(controllers = AuthController.class)
+@Import({SecurityConfig.class, PasswordConfig.class, AuthService.class, UserMapperImpl.class,
+    AuthEnumerationWebTest.NoTransactions.class})
+@ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
+    SecurityFilterAutoConfiguration.class})
+class AuthEnumerationWebTest {
+
+  @TestConfiguration
+  static class NoTransactions {
+    @Bean
+    TransactionOperations transactionOperations() {
+      return TransactionOperations.withoutTransaction();
+    }
+
+    @Bean
+    java.time.Clock clock() {
+      return java.time.Clock.systemUTC();
+    }
+  }
+
+  private static final String KNOWN = "known@example.com";
+  private static final String UNKNOWN = "unknown@example.com";
+  private static final String PASSWORD = "the owner's own password";
+
+  @Autowired MockMvc mvc;
+  @Autowired PasswordEncoder encoder;
+
+  @MockitoBean UserRepository users;
+  @MockitoBean VerificationService verificationService;
+  @MockitoBean TokenService tokenService;
+  @MockitoBean CurrentUserService currentUserService;
+  @MockitoBean AuthMailOutbox mails;
+
+  private final Map<String, User> table = new HashMap<>();
+
+  @BeforeEach
+  void inMemoryUsers() {
+    table.clear();
+    when(users.findByEmail(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
+    when(users.findByEmailForUpdate(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
+    when(users.tryLockSignUp(anyString())).thenReturn(true);
+    when(users.saveAndFlush(any())).thenAnswer(inv -> {
+      User u = inv.getArgument(0);
+      table.put(u.getEmail(), u);
+      return u;
+    });
+    when(verificationService.issueLink(any())).thenReturn(true);
+  }
+
+  private void known(AccountStatus status) {
+    var user = User.builder().id(1L).email(KNOWN).passwordHash(encoder.encode(PASSWORD)).build();
+    user.setAccountStatus(status);
+    table.put(KNOWN, user);
+  }
+
+  /** Performs the request; sign-up answers asynchronously, so its result is dispatched. */
+  private MockHttpServletResponse call(String path, String email, String password) throws Exception {
+    MvcResult result = mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
+        .andReturn();
+    if (result.getRequest().isAsyncStarted()) {
+      result.getAsyncResult(5_000);
+      result = mvc.perform(asyncDispatch(result)).andReturn();
+    }
+    return result.getResponse();
+  }
+
+  /** Status, body and headers that could differ between cases (Location, Content-Type). */
+  private static String fingerprint(MockHttpServletResponse r) throws Exception {
+    return r.getStatus() + "|" + r.getContentAsString() + "|" + r.getHeader("Location")
+        + "|" + r.getContentType();
+  }
+
+  @Test
+  void signUpAnswersTheSameForEveryAddress() throws Exception {
+    List<String> responses = new ArrayList<>();
+    for (AccountStatus status : AccountStatus.values()) {
+      known(status);
+      responses.add(status + " -> " + fingerprint(call("/api/auth/sign-up", KNOWN, "a new password")));
+    }
+    String unknown = fingerprint(call("/api/auth/sign-up", UNKNOWN, "a new password"));
+
+    assertThat(unknown).isEqualTo("202||null|null");
+    assertThat(responses).allSatisfy(r -> assertThat(r).endsWith(" -> " + unknown));
+  }
+
+  /** Pages handling secret tokens must not leak them to other sites through the Referer header. */
+  @Test
+  void responsesSendNoReferrer() throws Exception {
+    assertThat(call("/api/auth/sign-up", UNKNOWN, "x").getHeader("Referrer-Policy")).isEqualTo("no-referrer");
+  }
+
+  /**
+   * The attacker signs an address up (old clients still send a password, which is ignored) and
+   * then tries to sign in with that password. That must not tell a new address from an existing
+   * one in any status.
+   */
+  @Test
+  void signUpThenSignInWithTheSamePasswordAnswersTheSameForEveryAddress() throws Exception {
+    String attackerPassword = "the attacker's password";
+    call("/api/auth/sign-up", UNKNOWN, attackerPassword);
+    String unknown = fingerprint(call("/api/auth/sign-in", UNKNOWN, attackerPassword));
+    assertThat(unknown).startsWith("401|{\"error\":\"INVALID_CREDENTIALS\"}");
+
+    for (AccountStatus status : AccountStatus.values()) {
+      known(status);
+      call("/api/auth/sign-up", KNOWN, attackerPassword);
+      assertThat(fingerprint(call("/api/auth/sign-in", KNOWN, attackerPassword)))
+          .as(status.name()).isEqualTo(unknown);
+    }
+  }
+
+  /** The response never comes earlier than the minimum duration, so timing cannot tell cases apart. */
+  @Test
+  void signUpNeverAnswersEarlierThanTheMinimumDuration() throws Exception {
+    known(AccountStatus.BLOCKED); // the cheapest path: nothing is written
+    long start = System.nanoTime();
+
+    call("/api/auth/sign-up", KNOWN, "a new password");
+
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThanOrEqualTo(Duration.ofMillis(250));
+  }
+
+  @Test
+  void aLostSignUpRaceAnswersTheSameToo() throws Exception {
+    // doThrow: when(...) would call the in-memory answer with a null argument
+    doThrow(new DataIntegrityViolationException("dup",
+        new SQLException("duplicate key", "23505")))
+        .when(users).saveAndFlush(any());
+
+    assertThat(fingerprint(call("/api/auth/sign-up", UNKNOWN, "a new password"))).isEqualTo("202||null|null");
+  }
+
+  @Test
+  void signInWithoutTheRightPasswordAnswersTheSameForEveryAddress() throws Exception {
+    String unknown = fingerprint(call("/api/auth/sign-in", UNKNOWN, "some password"));
+    assertThat(unknown).startsWith("401|{\"error\":\"INVALID_CREDENTIALS\"}");
+
+    for (AccountStatus status : AccountStatus.values()) {
+      known(status);
+      assertThat(fingerprint(call("/api/auth/sign-in", KNOWN, "a wrong password")))
+          .as(status.name()).isEqualTo(unknown);
+    }
+  }
+  /** A failure inside sign-up is answered like a success (no 500 that only some addresses get). */
+  @Test
+  void aFailingSignUpAnswersTheSameToo() throws Exception {
+    org.mockito.Mockito.doThrow(new org.springframework.dao.DataAccessResourceFailureException("db down"))
+        .when(users).findByEmailForUpdate(anyString());
+
+    assertThat(fingerprint(call("/api/auth/sign-up", UNKNOWN, "x"))).isEqualTo("202||null|null");
+  }
+
+  /**
+   * Bodies are tiny; a large one is refused before JSON parsing, on every path: also one that is
+   * percent-encoded (it once slipped past a prefix check) and one that does not exist.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"/api/auth/sign-up", "/%61pi/auth/sign-up", "/api/%61uth/verify/check", "/no/such/path"})
+  void oversizedRequestsAreRefusedOnEveryPath(String path) throws Exception {
+    String big = "{\"email\":\"" + "a".repeat(20_000) + "@example.com\"}";
+    int status = mvc.perform(post(java.net.URI.create(path)).contentType(MediaType.APPLICATION_JSON).content(big))
+        .andReturn().getResponse().getStatus();
+    assertThat(status).isEqualTo(413);
+  }
+}

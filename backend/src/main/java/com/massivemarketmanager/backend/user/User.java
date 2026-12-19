@@ -3,6 +3,7 @@ package com.massivemarketmanager.backend.user;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.massivemarketmanager.backend.balance.Balance;
 import jakarta.persistence.*;
+import java.time.Instant;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -30,7 +31,8 @@ public class User {
     @Column(nullable = false, unique = true, length = 254)
     private String email;
 
-    @Column(name = "password_hash", nullable = false)
+    /** Null until the e-mail address is confirmed: the password is chosen then (#102). */
+    @Column(name = "password_hash")
     private String passwordHash;
 
     @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
@@ -79,6 +81,10 @@ public class User {
 
     @Column(name = "latest_login")
     private LocalDateTime latestLogin;
+
+    /** Last "someone tried to sign up with your address" notice; at most one per day. */
+    @Column(name = "last_sign_up_notice_at")
+    private Instant lastSignUpNoticeAt;
 
     @Version
     private Long version;
