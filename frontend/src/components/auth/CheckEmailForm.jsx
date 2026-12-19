@@ -66,7 +66,7 @@ export default function CheckEmailForm() {
         <Toaster />
           <Card>
             <div className="flex justify-center my-2">
-              <div className="bg-green-100 rounded-full p-4">
+              <div className="bg-muted rounded-full p-4">
                 <Mail className="h-8 w-8 text-green-500" />
               </div>
             </div>
