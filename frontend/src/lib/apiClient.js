@@ -21,7 +21,9 @@ export function clearAuthTokens() {
 
 /**
  * Texts for the error codes the backend sends as {"error": "<CODE>"}. The backend never sends
- * messages, stack traces or validation details, so anything else gets a text by status.
+ * messages, stack traces or validation details (spring.web.error.include-message=never), so
+ * anything else gets a text by status. A new endpoint with errors the user can act on (e.g.
+ * "insufficient balance") returns its own code, and its text is added here.
  */
 const ERROR_MESSAGES = {
   INVALID_CREDENTIALS: "Wrong email or password.",
@@ -42,7 +44,10 @@ function messageForStatus(status) {
 
 export class ApiError extends Error {
   constructor(status, payload) {
+    // Only the backend's own codes (UPPER_SNAKE). Spring's default error body also has an "error"
+    // field, holding the reason phrase ("Bad Request"); that is not a code.
     const code = payload && typeof payload === "object" && typeof payload.error === "string"
+      && /^[A-Z][A-Z0-9_]*$/.test(payload.error)
       ? payload.error
       : null
     super(ERROR_MESSAGES[code] ?? messageForStatus(status))
