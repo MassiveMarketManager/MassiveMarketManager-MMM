@@ -42,7 +42,8 @@ export default function VerifyEmailForm() {
   const [submitting, setSubmitting] = useState(false)
   const [emailError, setEmailError] = useState(null)
 
-  // Another link opened in this tab: start over with it.
+  // A link opened in this tab: start over with it. Also for the same link again (clicked twice):
+  // the token does not change then, so the check is re-run explicitly through checkRun.
   useEffect(() => onVerificationToken((next) => {
     setToken(next)
     setProblem(next ? null : "MISSING")
@@ -50,6 +51,7 @@ export default function VerifyEmailForm() {
     setEmailError(null)
     setPassword1("")
     setPassword2("")
+    setCheckRun((n) => n + 1)
   }), [])
 
   // Before asking for a password: can the link still be used? Does not use it.
@@ -116,10 +118,8 @@ export default function VerifyEmailForm() {
       <Toaster />
       <Card>
         <div className="flex justify-center my-2">
-          <div className={cn("rounded-full p-4",
-            state === "checking" ? "bg-blue-100"
-              : state === "problem" ? "bg-red-100"
-              : state === "unreachable" ? "bg-amber-100" : "bg-green-100")}>
+          {/* Theme token for the circle (light and dark theme); only the icon carries the colour. */}
+          <div className="rounded-full p-4 bg-muted">
             {state === "checking" && <Loader2Icon className="h-8 w-8 text-blue-500 animate-spin" />}
             {state === "form" && <KeyRound className="h-8 w-8 text-green-500" />}
             {state === "done" && <PartyPopper className="h-8 w-8 text-green-500" />}
