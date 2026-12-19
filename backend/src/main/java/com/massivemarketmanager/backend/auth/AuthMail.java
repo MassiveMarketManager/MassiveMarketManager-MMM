@@ -2,6 +2,7 @@ package com.massivemarketmanager.backend.auth;
 
 import jakarta.persistence.*;
 import java.time.Instant;
+import java.util.UUID;
 import lombok.*;
 
 /**
@@ -16,8 +17,9 @@ import lombok.*;
 @Builder
 @ToString(exclude = {"recipient", "token"})
 @Entity
-@Table(name = "auth_mail_outbox",
-    indexes = @Index(name = "ix_auth_mail_outbox_due", columnList = "next_attempt_at"))
+@Table(name = "auth_mail_outbox", indexes = {
+    @Index(name = "ix_auth_mail_outbox_due", columnList = "next_attempt_at"),
+    @Index(name = "ix_auth_mail_outbox_token", columnList = "token_id")})
 public class AuthMail {
 
   public enum Kind {
@@ -51,6 +53,10 @@ public class AuthMail {
   @Column(nullable = false)
   private Instant nextAttemptAt;
 
+  /** Failed sending attempts; a claim alone does not count. */
   @Column(nullable = false)
   private int attempts;
+
+  /** Set by the worker that claimed the row; only that worker may complete it. */
+  private UUID claimId;
 }

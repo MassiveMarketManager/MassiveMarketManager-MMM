@@ -23,6 +23,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -43,6 +46,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({AuthService.class, VerificationService.class, AuthMailOutbox.class, AuthMailWorker.class,
     UserMapperImpl.class, PasswordConfig.class, TimeConfig.class})
+@ExtendWith(OutputCaptureExtension.class)
 class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
 
   @Autowired AuthService authService;
@@ -84,9 +88,20 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
     }
   }
 
+  /** Runs the worker until nothing is due (it claims a few rows at a time). */
+  private void drain() {
+    for (int i = 0; i < 20; i++) {
+      worker.sendDue();
+      Instant now = Instant.now();
+      if (outbox.findAll().stream().allMatch(m -> m.getNextAttemptAt().isAfter(now))) {
+        return;
+      }
+    }
+  }
+
   /** Runs the outbox and returns the tokens of all sign-up mails sent to the address so far. */
   private List<String> sentLinks(String email, int expected) throws Exception {
-    worker.sendDue();
+    drain();
     var token = ArgumentCaptor.forClass(String.class);
     verify(mail, times(expected)).sendEmailVerification(eq(email), token.capture());
     return token.getAllValues();
@@ -110,22 +125,21 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
   }
 
   /**
-   * M3: while another transaction holds the account row, sign-up gives up at once (NOWAIT)
-   * instead of queueing request threads and connections behind the lock.
+   * While another sign-up of the address holds the sign-up lock, a sign-up gives up at once
+   * instead of queueing request threads and connections behind it.
    */
   @Test
-  void signUpOnALockedAccountDoesNothingAndDoesNotWait() throws Exception {
+  void signUpWhileAnotherHoldsTheLockDoesNothingAndDoesNotWait() throws Exception {
     String email = address("locked");
     authService.register(new SignUpRequestDto(email));
     sentLinks(email, 1);
-    Long id = users.findByEmail(email).orElseThrow().getId();
 
     CountDownLatch locked = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     ExecutorService pool = Executors.newFixedThreadPool(2);
     try {
       Future<?> holder = pool.submit(() -> transactions.executeWithoutResult(s -> {
-        users.findByIdForUpdate(id).orElseThrow();
+        assertThat(users.tryLockSignUp(email)).isTrue();
         locked.countDown();
         try {
           release.await(30, TimeUnit.SECONDS);
@@ -150,6 +164,28 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
     assertThat(outbox.findAll()).noneMatch(m -> m.getRecipient().equals(email));
   }
 
+  /**
+   * A race of sign-ups (a double click is enough) causes no database error: nothing is logged, and
+   * in particular not the address (a unique violation's message quotes it).
+   */
+  @Test
+  void racingSignUpsLogNothing(CapturedOutput output) throws Exception {
+    String email = address("quiet");
+    List<Callable<Boolean>> tasks = new ArrayList<>();
+    for (int i = 0; i < 30; i++) {
+      tasks.add(() -> {
+        authService.register(new SignUpRequestDto(email));
+        return true;
+      });
+    }
+    int before = output.getAll().length();
+
+    atOnce(tasks);
+
+    String logged = output.getAll().substring(before);
+    assertThat(logged).doesNotContain(email, "SQL Error", "SQLState", "duplicate key", "could not obtain lock");
+  }
+
   @Test
   void concurrentSignUpsOfANewAddressCreateOneAccountAndAtMostTwoLinks() throws Exception {
     String email = address("race");
@@ -164,7 +200,7 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
 
     assertThat(users.findAll()).filteredOn(u -> u.getEmail().equals(email)).hasSize(1);
     assertThat(linksOf(email)).isBetween(1L, (long) VerificationService.MAX_LIVE_LINKS);
-    worker.sendDue();
+    drain();
     verify(mail, times((int) linksOf(email))).sendEmailVerification(eq(email), anyString());
   }
 
@@ -248,7 +284,7 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
       });
     }
     atOnce(workers);
-    worker.sendDue();
+    drain();
 
     for (String email : emails) {
       verify(mail, times(1)).sendEmailVerification(eq(email), anyString());

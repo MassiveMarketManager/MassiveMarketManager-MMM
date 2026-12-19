@@ -10,6 +10,7 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.massivemarketmanager.backend.PostgresTestDatabase;
 import com.massivemarketmanager.backend.config.PasswordConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
 import com.massivemarketmanager.backend.user.AccountStatus;
@@ -17,10 +18,12 @@ import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
 import org.springframework.mail.MailSendException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -30,15 +33,17 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Sign-up, outbox and confirmation against a real database and real transactions (H2). The outbox
- * worker is run by hand, so every step is deterministic. Test methods run without a surrounding
- * transaction, so the services' own transactions commit.
+ * Sign-up, outbox and confirmation against PostgreSQL and real transactions (sign-up uses an
+ * advisory lock, which H2 does not have). The outbox worker is run by hand, so every step is
+ * deterministic. Test methods run without a surrounding transaction, so the services' own
+ * transactions commit.
  */
 @DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({AuthService.class, VerificationService.class, AuthMailOutbox.class, AuthMailWorker.class,
     UserMapperImpl.class, PasswordConfig.class, TimeConfig.class})
-class SignUpTransactionTest {
+class SignUpTransactionTest extends PostgresTestDatabase {
 
   @Autowired AuthService authService;
   @Autowired VerificationService verificationService;
@@ -57,9 +62,20 @@ class SignUpTransactionTest {
     return prefix + "-" + System.nanoTime() + "@example.com";
   }
 
+  /** Runs the worker until nothing is due (it claims a few rows at a time). */
+  private void drain() {
+    for (int i = 0; i < 20; i++) {
+      worker.sendDue();
+      Instant now = Instant.now();
+      if (outbox.findAll().stream().allMatch(m -> m.getNextAttemptAt().isAfter(now))) {
+        return;
+      }
+    }
+  }
+
   /** Runs the worker and returns the tokens of all sign-up mails sent to the address so far. */
   private List<String> sentLinks(String email, int expected) throws Exception {
-    worker.sendDue();
+    drain();
     var token = ArgumentCaptor.forClass(String.class);
     verify(mail, times(expected)).sendEmailVerification(eq(email), token.capture());
     return token.getAllValues();
@@ -93,7 +109,7 @@ class SignUpTransactionTest {
     var active = users.findByEmail(email).orElseThrow();
     assertThat(active.getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
     assertThat(encoder.matches("the owner's own password", active.getPasswordHash())).isTrue();
-    worker.sendDue();
+    drain();
     verify(mail).sendAccountActivated(email);
   }
 
@@ -144,8 +160,9 @@ class SignUpTransactionTest {
     assertThat(verificationService.countLive(user, Instant.now())).isEqualTo(2);
 
     for (int i = 0; i < AuthMailWorker.MAX_ATTEMPTS; i++) {
-      transactions.executeWithoutResult(s -> outbox.findAll().forEach(m -> m.setNextAttemptAt(Instant.now())));
-      worker.sendDue();
+      transactions.executeWithoutResult(s -> outbox.findAll().stream()
+          .filter(m -> m.getRecipient().equals(email)).forEach(m -> m.setNextAttemptAt(Instant.now())));
+      drain();
     }
 
     assertThat(verificationService.countLive(user, Instant.now())).isZero();
@@ -164,7 +181,7 @@ class SignUpTransactionTest {
     authService.register(new SignUpRequestDto(email)); // queued, not sent yet
     verificationService.verify(first, email, "the owner's own password");
 
-    worker.sendDue();
+    drain();
 
     verify(mail, times(1)).sendEmailVerification(eq(email), anyString());
     assertThat(outbox.findAll()).noneMatch(m -> m.getRecipient().equals(email) && m.getToken() != null);
@@ -202,6 +219,69 @@ class SignUpTransactionTest {
     String fresh = sentLinks(email, VerificationService.MAX_LIVE_LINKS + 1).get(VerificationService.MAX_LIVE_LINKS);
     verificationService.verify(fresh, email, "the owner's own password");
     assertThat(users.findByEmail(email).orElseThrow().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+  }
+
+  /** A worker whose lease ran out and whose row was claimed again must not complete that row. */
+  @Test
+  void aWorkerThatLostItsClaimDoesNotCompleteTheRow() throws Exception {
+    String email = address("lost-claim");
+    authService.register(new SignUpRequestDto(email));
+    var mine = worker.claimBatch().stream().filter(c -> c.recipient().equals(email)).findFirst().orElseThrow();
+    String placeholder = tokens.findById(mine.tokenId()).orElseThrow().getTokenHash();
+    transactions.executeWithoutResult(s -> outbox.findById(mine.id()).orElseThrow().setClaimId(UUID.randomUUID()));
+
+    worker.send(mine);
+
+    verify(mail).sendEmailVerification(eq(email), anyString()); // this mail went out, but its link
+    assertThat(tokens.findById(mine.tokenId()).orElseThrow().getTokenHash()).isEqualTo(placeholder); // stays invalid
+    assertThat(outbox.findById(mine.id())).isPresent(); // the other worker completes the row
+    transactions.executeWithoutResult(s -> outbox.deleteById(mine.id()));
+  }
+
+  /** Claims alone (a process that dies after every claim) use up no attempts. */
+  @Test
+  void claimsWithoutAResultUseUpNoAttempts() {
+    String email = address("crash-loop");
+    authService.register(new SignUpRequestDto(email));
+    for (int i = 0; i < AuthMailWorker.MAX_ATTEMPTS + 2; i++) {
+      transactions.executeWithoutResult(s -> outbox.findAll().stream()
+          .filter(m -> m.getRecipient().equals(email)).forEach(m -> m.setNextAttemptAt(Instant.now()))); // lease over
+      assertThat(worker.claimBatch()).anyMatch(c -> c.recipient().equals(email)); // then the process dies
+    }
+
+    assertThat(outbox.findAll()).filteredOn(m -> m.getRecipient().equals(email))
+        .singleElement().extracting(AuthMail::getAttempts).isEqualTo(0);
+    transactions.executeWithoutResult(s -> outbox.findAll().stream()
+        .filter(m -> m.getRecipient().equals(email)).forEach(outbox::delete));
+  }
+
+  @Test
+  void noLinkIsSentForAnAccountBlockedWhileItsMailWaited() throws Exception {
+    String email = address("blocked");
+    authService.register(new SignUpRequestDto(email));
+    transactions.executeWithoutResult(s -> users.findByEmail(email).orElseThrow().setAccountStatus(AccountStatus.BLOCKED));
+
+    drain();
+
+    verify(mail, never()).sendEmailVerification(eq(email), anyString());
+    assertThat(outbox.findAll()).noneMatch(m -> m.getRecipient().equals(email));
+  }
+
+  /** The mail says how long the link works; that time counts from sending, not from queueing. */
+  @Test
+  void aLinkIsValidForItsFullLifetimeCountedFromSending() throws Exception {
+    String email = address("late");
+    authService.register(new SignUpRequestDto(email));
+    Long userId = users.findByEmail(email).orElseThrow().getId();
+    transactions.executeWithoutResult(s -> tokens.findAll().stream() // as if it had waited 7 hours
+        .filter(t -> t.getUser().getId().equals(userId))
+        .forEach(t -> t.setExpiresAt(Instant.now().plusSeconds(3600))));
+    Instant beforeSending = Instant.now();
+
+    String link = sentLinks(email, 1).get(0);
+
+    assertThat(tokens.findByTokenHash(SecureTokens.sha256Hex(link)).orElseThrow().getExpiresAt())
+        .isAfterOrEqualTo(beforeSending.plus(VerificationService.TOKEN_LIFETIME));
   }
 
   @Test

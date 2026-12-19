@@ -1,10 +1,14 @@
 package com.massivemarketmanager.backend.auth;
 
+import static com.massivemarketmanager.backend.user.AccountStatus.PENDING;
+
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Limit;
@@ -16,16 +20,21 @@ import org.springframework.transaction.support.TransactionOperations;
  * Sends the mails of the outbox ({@link AuthMailOutbox}).
  *
  * <ol>
- *   <li>Claim: a short transaction locks due rows (other workers skip them), counts the attempt and
- *       schedules the next one with back-off. A crash at any later point means a retry, not a loss.</li>
+ *   <li>Claim: a short transaction locks due rows (other workers skip them), marks them with this
+ *       claim and leases them for {@link #LEASE}. A crash at any later point means the row is
+ *       claimed again after the lease, not lost.</li>
  *   <li>Send, outside any transaction. For a sign-up link the token is generated only now: an unsent
- *       link never exists in readable form, not even in the database.</li>
- *   <li>Commit: the token's SHA-256 is stored and the row deleted. If the process dies between
- *       sending and this commit, that mail's link stays invalid and the retry sends a new one.</li>
+ *       link never exists in readable form, not even in the database. A link is not sent if it can
+ *       no longer be used (used, expired, account no longer pending).</li>
+ *   <li>Complete: the token's SHA-256 is stored, its lifetime starts (so the link is valid as long
+ *       as the mail says) and the row is deleted, all only if the row still carries this claim. If
+ *       the process dies before this commit, or another worker claimed the row after the lease, that
+ *       mail's link stays invalid and a later attempt sends a new one.</li>
  * </ol>
- * After {@link #MAX_ATTEMPTS} failed attempts a sign-up link is voided, so a mail that could not be
- * delivered does not occupy one of the address's live-link slots. Log lines contain neither the
- * address nor the token, and are throttled: outages and floods can be caused from outside.
+ * Only real failures count as attempts. After {@link #MAX_ATTEMPTS} of them a sign-up link is
+ * voided, so a mail that could not be delivered does not occupy one of the address's live-link
+ * slots. Log lines contain neither the address nor the token, and are throttled: outages and floods
+ * can be caused from outside.
  */
 @Slf4j
 @Component
@@ -33,7 +42,10 @@ import org.springframework.transaction.support.TransactionOperations;
 class AuthMailWorker {
 
   static final int MAX_ATTEMPTS = 8;
-  private static final int BATCH = 20;
+  /** Rows claimed at once. They are sent one after another, so a batch must end well within the lease. */
+  static final int BATCH = 5;
+  /** Other workers leave a claimed row alone this long. One mail takes at most about 30 s (SMTP timeouts). */
+  static final Duration LEASE = Duration.ofMinutes(10);
   private static final Duration MAX_BACKOFF = Duration.ofMinutes(30);
 
   private final AuthMailRepository outbox;
@@ -46,7 +58,11 @@ class AuthMailWorker {
   private final ThrottledWarning gaveUp = new ThrottledWarning(log, "Gave up sending an auth e-mail");
 
   /** What the send step needs, read inside the claim transaction. */
-  record Claimed(Long id, AuthMail.Kind kind, String recipient, Long tokenId, int attempts) {
+  record Claimed(Long id, AuthMail.Kind kind, String recipient, Long tokenId, UUID claimId) {
+    @Override
+    public String toString() {
+      return "Claimed[id=" + id + ", kind=" + kind + "]"; // no address
+    }
   }
 
   @Scheduled(fixedDelayString = "${app.auth.mail-outbox-poll:PT2S}")
@@ -61,11 +77,11 @@ class AuthMailWorker {
       Instant now = clock.instant();
       List<Claimed> claimed = new ArrayList<>();
       for (AuthMail m : outbox.lockDue(now, Limit.of(BATCH))) {
-        int attempt = m.getAttempts() + 1;
-        m.setAttempts(attempt);
-        m.setNextAttemptAt(now.plus(backoff(attempt)));
+        UUID claim = UUID.randomUUID();
+        m.setClaimId(claim);
+        m.setNextAttemptAt(now.plus(LEASE));
         claimed.add(new Claimed(m.getId(), m.getKind(), m.getRecipient(),
-            m.getToken() == null ? null : m.getToken().getId(), attempt));
+            m.getToken() == null ? null : m.getToken().getId(), claim));
       }
       return claimed;
     });
@@ -77,49 +93,75 @@ class AuthMailWorker {
         case SIGN_UP_LINK -> sendSignUpLink(m);
         case SIGN_UP_NOTICE -> {
           mail.sendSignUpAttemptNotice(m.recipient());
-          transactions.executeWithoutResult(s -> outbox.deleteById(m.id()));
+          complete(m, null);
         }
         case ACCOUNT_ACTIVATED -> {
           mail.sendAccountActivated(m.recipient());
-          transactions.executeWithoutResult(s -> outbox.deleteById(m.id()));
+          complete(m, null);
         }
       }
     } catch (Exception e) {
-      sendFailed.occurred(m.kind() + ", attempt " + m.attempts() + ", " + e.getClass().getSimpleName());
-      if (m.attempts() >= MAX_ATTEMPTS) {
-        giveUp(m);
-      }
+      failed(m, e);
     }
   }
 
   private void sendSignUpLink(Claimed m) throws Exception {
     Instant now = clock.instant();
     boolean usable = Boolean.TRUE.equals(transactions.execute(s -> tokens.findById(m.tokenId())
-        .filter(t -> !t.isUsed() && t.getExpiresAt().isAfter(now))
+        .filter(t -> !t.isUsed() && t.getExpiresAt().isAfter(now) && t.getUser().getAccountStatus() == PENDING)
         .isPresent()));
-    if (!usable) { // used through another link, or expired before it could be sent
-      transactions.executeWithoutResult(s -> outbox.deleteById(m.id()));
+    if (!usable) { // used through another link, expired before it could be sent, or blocked/deleted
+      complete(m, null);
       return;
     }
     String token = SecureTokens.generate();
     mail.sendEmailVerification(m.recipient(), token);
-    transactions.executeWithoutResult(s -> {
-      tokens.findById(m.tokenId()).ifPresent(t -> t.setTokenHash(SecureTokens.sha256Hex(token)));
-      outbox.deleteById(m.id());
-    });
+    complete(m, token);
   }
 
-  private void giveUp(Claimed m) {
-    gaveUp.occurred(m.kind() + " after " + m.attempts() + " attempts");
-    transactions.executeWithoutResult(s -> {
-      if (m.tokenId() != null) {
+  /** Stores the sent link (if any) and deletes the row, if the row still carries this claim. */
+  private void complete(Claimed m, String token) {
+    transactions.executeWithoutResult(s -> ownRow(m).ifPresent(row -> {
+      if (token != null) {
         tokens.findById(m.tokenId()).ifPresent(t -> {
-          t.setUsed(true); // frees the address's live-link slot
-          t.setUsedAt(clock.instant());
+          t.setTokenHash(SecureTokens.sha256Hex(token));
+          t.setExpiresAt(clock.instant().plus(VerificationService.TOKEN_LIFETIME));
         });
       }
-      outbox.deleteById(m.id());
-    });
+      outbox.delete(row);
+    }));
+  }
+
+  /** Counts a real failure: retry later with back-off, or give up after the last attempt. */
+  private void failed(Claimed m, Exception e) {
+    Integer attempts;
+    try {
+      attempts = transactions.execute(s -> ownRow(m).map(row -> {
+        int attempt = row.getAttempts() + 1;
+        if (attempt >= MAX_ATTEMPTS) {
+          if (row.getToken() != null) {
+            row.getToken().setUsed(true); // frees the address's live-link slot
+            row.getToken().setUsedAt(clock.instant());
+          }
+          outbox.delete(row);
+        } else {
+          row.setAttempts(attempt);
+          row.setClaimId(null);
+          row.setNextAttemptAt(clock.instant().plus(backoff(attempt)));
+        }
+        return attempt;
+      }).orElse(null));
+    } catch (RuntimeException recordingFailed) {
+      attempts = null; // e.g. database down: the row is claimed again after the lease
+    }
+    sendFailed.occurred(m.kind() + ", attempt " + attempts + ", " + e.getClass().getSimpleName());
+    if (attempts != null && attempts >= MAX_ATTEMPTS) {
+      gaveUp.occurred(m.kind() + " after " + attempts + " attempts");
+    }
+  }
+
+  private Optional<AuthMail> ownRow(Claimed m) {
+    return outbox.findById(m.id()).filter(row -> m.claimId().equals(row.getClaimId()));
   }
 
   static Duration backoff(int attempt) {

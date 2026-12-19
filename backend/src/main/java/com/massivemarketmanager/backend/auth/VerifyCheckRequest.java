@@ -7,4 +7,9 @@ import jakarta.validation.constraints.Size;
 public record VerifyCheckRequest(
     @NotBlank @Size(max = 128) String token
 ) {
+  /** Never prints the values: they are secrets or personal data, and records end up in logs. */
+  @Override
+  public String toString() {
+    return "VerifyCheckRequest[token=<redacted>]";
+  }
 }

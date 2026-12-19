@@ -14,4 +14,9 @@ public record VerifyRequest(
     @NotBlank @ValidEmail String email,
     @NotBlank @Size(min = 8, max = 72) String password
 ) {
+  /** Never prints the values: they are secrets or personal data, and records end up in logs. */
+  @Override
+  public String toString() {
+    return "VerifyRequest[token=<redacted>, email=<redacted>, password=<redacted>]";
+  }
 }

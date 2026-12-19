@@ -7,4 +7,9 @@ import jakarta.validation.constraints.NotBlank;
 public record SignUpRequestDto(
     @NotBlank @ValidEmail String email
 ) {
+  /** Never prints the values: they are secrets or personal data, and records end up in logs. */
+  @Override
+  public String toString() {
+    return "SignUpRequestDto[email=<redacted>]";
+  }
 }

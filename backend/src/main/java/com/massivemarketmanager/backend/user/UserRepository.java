@@ -1,8 +1,6 @@
 package com.massivemarketmanager.backend.user;
 
 import jakarta.persistence.LockModeType;
-import jakarta.persistence.QueryHint;
-import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -16,15 +14,22 @@ public interface UserRepository extends JpaRepository<User, Long> {
     Optional<User> findByEmail(String email);
 
     /**
-     * Locks the row until the transaction ends, without waiting (NOWAIT): if another transaction
-     * holds it, this fails at once with a PessimisticLockingFailureException. Sign-up uses it so
-     * that requests for one address never queue up behind each other (queueing would make their
-     * response times depend on the account's state).
+     * Sign-up lock for one address, held until the transaction ends (PostgreSQL advisory lock;
+     * first key: lock space of sign-up, second: hash of the address). Returns false at once if
+     * another transaction holds it: no waiting, no error, so nothing reaches the logs and no
+     * request queues up, even for an address that has no row yet. Two addresses with the same
+     * hash only make one of two simultaneous sign-ups do nothing.
      */
+    @Query(value = "select pg_try_advisory_xact_lock(" + SIGN_UP_LOCK_SPACE + ", hashtext(:email))", nativeQuery = true)
+    boolean tryLockSignUp(@Param("email") String email);
+
+    /** First key of {@link #tryLockSignUp}; other advisory locks must use other values. */
+    int SIGN_UP_LOCK_SPACE = 102;
+
+    /** Locks the row until the transaction ends. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "0"))
     @Query("select u from User u where u.email = :email")
-    Optional<User> findByEmailForUpdateNoWait(@Param("email") String email);
+    Optional<User> findByEmailForUpdate(@Param("email") String email);
 
     /** Locks the row until the transaction ends. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

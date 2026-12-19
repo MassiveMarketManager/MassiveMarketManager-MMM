@@ -24,6 +24,8 @@ import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration;
@@ -87,7 +89,8 @@ class AuthEnumerationWebTest {
   void inMemoryUsers() {
     table.clear();
     when(users.findByEmail(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
-    when(users.findByEmailForUpdateNoWait(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
+    when(users.findByEmailForUpdate(anyString())).thenAnswer(inv -> Optional.ofNullable(table.get(inv.<String>getArgument(0))));
+    when(users.tryLockSignUp(anyString())).thenReturn(true);
     when(users.saveAndFlush(any())).thenAnswer(inv -> {
       User u = inv.getArgument(0);
       table.put(u.getEmail(), u);
@@ -195,16 +198,20 @@ class AuthEnumerationWebTest {
   @Test
   void aFailingSignUpAnswersTheSameToo() throws Exception {
     org.mockito.Mockito.doThrow(new org.springframework.dao.DataAccessResourceFailureException("db down"))
-        .when(users).findByEmailForUpdateNoWait(anyString());
+        .when(users).findByEmailForUpdate(anyString());
 
     assertThat(fingerprint(call("/api/auth/sign-up", UNKNOWN, "x"))).isEqualTo("202||null|null");
   }
 
-  /** Bodies of the auth endpoints are tiny; a large one is refused before JSON parsing. */
-  @Test
-  void oversizedAuthRequestsAreRefused() throws Exception {
+  /**
+   * Bodies are tiny; a large one is refused before JSON parsing, on every path: also one that is
+   * percent-encoded (it once slipped past a prefix check) and one that does not exist.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"/api/auth/sign-up", "/%61pi/auth/sign-up", "/api/%61uth/verify/check", "/no/such/path"})
+  void oversizedRequestsAreRefusedOnEveryPath(String path) throws Exception {
     String big = "{\"email\":\"" + "a".repeat(20_000) + "@example.com\"}";
-    int status = mvc.perform(post("/api/auth/sign-up").contentType(MediaType.APPLICATION_JSON).content(big))
+    int status = mvc.perform(post(java.net.URI.create(path)).contentType(MediaType.APPLICATION_JSON).content(big))
         .andReturn().getResponse().getStatus();
     assertThat(status).isEqualTo(413);
   }

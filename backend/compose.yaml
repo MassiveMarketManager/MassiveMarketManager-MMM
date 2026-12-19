@@ -22,6 +22,10 @@ services:
       - log_disconnections=on
       - -c
       - "log_line_prefix=%m [%p] user=%u db=%d client=%r "
+      # No DETAIL, HINT or CONTEXT in the server log: a unique violation's DETAIL quotes the value
+      # (e.g. an e-mail address).
+      - -c
+      - log_error_verbosity=terse
     environment:
       # Bootstrap superuser: initialization and docker exec only, rejected over the network
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}

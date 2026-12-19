@@ -11,7 +11,11 @@ CREATE TABLE auth_mail_outbox (
     token_id         bigint,
     created_at       timestamp(6) with time zone NOT NULL,
     next_attempt_at  timestamp(6) with time zone NOT NULL,
+    -- Failed sending attempts (a claim alone does not count, so a crash loop cannot use them up).
     attempts         integer                     NOT NULL,
+    -- Set by the worker that claimed the row: only that worker may complete it, even if its lease
+    -- ran out and another worker claimed the row again.
+    claim_id         uuid,
     CONSTRAINT pk_auth_mail_outbox PRIMARY KEY (id),
     CONSTRAINT ck_auth_mail_outbox_kind
         CHECK (kind IN ('SIGN_UP_LINK', 'SIGN_UP_NOTICE', 'ACCOUNT_ACTIVATED')),
@@ -19,6 +23,8 @@ CREATE TABLE auth_mail_outbox (
         REFERENCES email_verification_tokens (id) ON DELETE CASCADE
 );
 CREATE INDEX ix_auth_mail_outbox_due ON auth_mail_outbox (next_attempt_at);
+-- Deleting a token (hourly clean-up) cascades here.
+CREATE INDEX ix_auth_mail_outbox_token ON auth_mail_outbox (token_id);
 
 -- At most one "someone tried to sign up with your address" notice per account and day, kept in the
 -- database so a restart does not reset it.

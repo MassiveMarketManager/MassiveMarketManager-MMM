@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -27,7 +28,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
-import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -50,20 +50,21 @@ class AuthServiceTest {
         verification, mails, TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC));
     service.initDummyHash();
     when(verification.issueLink(any())).thenReturn(true);
+    when(users.tryLockSignUp(anyString())).thenReturn(true);
   }
 
   private User existing(AccountStatus status, String password) {
     var user = User.builder().id(1L).email(EMAIL)
         .passwordHash(password == null ? null : encoder.encode(password)).build();
     user.setAccountStatus(status);
-    when(users.findByEmailForUpdateNoWait(EMAIL)).thenReturn(Optional.of(user));
+    when(users.findByEmailForUpdate(EMAIL)).thenReturn(Optional.of(user));
     when(users.findByEmail(EMAIL)).thenReturn(Optional.of(user));
     return user;
   }
 
   @Test
   void newAddressCreatesAPendingAccountWithoutAPasswordAndALink() {
-    when(users.findByEmailForUpdateNoWait(EMAIL)).thenReturn(Optional.empty());
+    when(users.findByEmailForUpdate(EMAIL)).thenReturn(Optional.empty());
     var saved = ArgumentCaptor.forClass(User.class);
 
     service.register(new SignUpRequestDto(" Alice@Example.com "));
@@ -125,19 +126,21 @@ class AuthServiceTest {
     verify(encoder, never()).encode(any());
   }
 
-  /** Another sign-up of the same address holds the row: this one does nothing and does not wait. */
+  /** Another sign-up of the same address holds the sign-up lock: this one does nothing at all. */
   @Test
-  void aSignUpThatFindsTheRowLockedDoesNothing() {
-    when(users.findByEmailForUpdateNoWait(EMAIL)).thenThrow(new CannotAcquireLockException("NOWAIT"));
+  void aSignUpThatDoesNotGetTheLockDoesNothing() {
+    when(users.tryLockSignUp(EMAIL)).thenReturn(false);
 
     assertThatCode(() -> service.register(new SignUpRequestDto(EMAIL))).doesNotThrowAnyException();
+    verify(users, never()).findByEmailForUpdate(anyString());
+    verify(users, never()).saveAndFlush(any());
     verifyNoInteractions(mails, verification);
   }
 
   /** The race is recognised by the standard SQLState, not by the text of the database message. */
   @Test
   void aLostRaceOnTheEmailIsTheExistingAddressCaseWhateverTheMessageLanguage() {
-    when(users.findByEmailForUpdateNoWait(EMAIL)).thenReturn(Optional.empty());
+    when(users.findByEmailForUpdate(EMAIL)).thenReturn(Optional.empty());
     when(users.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("x",
         new SQLException("FEHLER: doppelter Schlüsselwert verletzt Unique-Constraint", "23505")));
 
@@ -147,7 +150,7 @@ class AuthServiceTest {
 
   @Test
   void anyOtherIntegrityViolationIsNotHidden() {
-    when(users.findByEmailForUpdateNoWait(EMAIL)).thenReturn(Optional.empty());
+    when(users.findByEmailForUpdate(EMAIL)).thenReturn(Optional.empty());
     when(users.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("x",
         new SQLException("not null violation", "23502")));
 

@@ -4,6 +4,10 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.UUID;
+import com.github.dockerjava.api.model.ExposedPort;
+import com.github.dockerjava.api.model.PortBinding;
+import com.github.dockerjava.api.model.Ports;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
@@ -15,9 +19,10 @@ import org.testcontainers.utility.DockerImageName;
 /**
  * One PostgreSQL for all tests that extend this class: the version and image of compose.yaml,
  * schema from the real migrations, Hibernate only validates against it. For what H2 cannot show:
- * locks (NOWAIT, SKIP LOCKED), races, PostgreSQL-specific SQL.
+ * locks (advisory locks, SKIP LOCKED), races, PostgreSQL-specific SQL.
  *
- * <p>Started once per test JVM and stopped when it exits (Ryuk is disabled, see pom.xml). Tests
+ * <p>Started once per test JVM and stopped when it exits (Ryuk is disabled, see pom.xml); a killed
+ * run can leave it behind: {@code docker ps --filter label=org.testcontainers=true}. Tests
  * share the database, so they use their own rows (unique addresses) and clean up what could
  * disturb others.
  */
@@ -31,7 +36,13 @@ public abstract class PostgresTestDatabase {
   private static final PostgreSQLContainer POSTGRES = start();
 
   private static PostgreSQLContainer start() {
-    var container = new PostgreSQLContainer(IMAGE);
+    var container = new PostgreSQLContainer(IMAGE)
+        // A random password per run, and the port published on the loopback interface only: the
+        // default is all interfaces with the well-known password "test", reachable from the local
+        // network for as long as the container runs (also after a killed run, since Ryuk is off).
+        .withPassword(UUID.randomUUID().toString())
+        .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig().withPortBindings(
+            new PortBinding(Ports.Binding.bindIp("127.0.0.1"), ExposedPort.tcp(5432))));
     container.start();
     Runtime.getRuntime().addShutdownHook(new Thread(container::stop, "stop-test-postgres"));
     migrate(container);
@@ -60,5 +71,7 @@ public abstract class PostgresTestDatabase {
     registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate"); // entities must match the migrations
     registry.add("spring.jpa.show-sql", () -> "false");
     registry.add("spring.datasource.hikari.maximum-pool-size", () -> "40");
+    // As in application.properties: errors without the server's DETAIL (it quotes values).
+    registry.add("spring.datasource.hikari.data-source-properties.logServerErrorDetail", () -> "false");
   }
 }

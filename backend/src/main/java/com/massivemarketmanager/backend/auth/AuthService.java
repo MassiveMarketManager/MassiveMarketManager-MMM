@@ -8,7 +8,6 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
@@ -59,26 +58,31 @@ public class AuthService {
    *   <li>active account: notice to the owner, at most one per {@link #NOTICE_INTERVAL};</li>
    *   <li>blocked or deleted account: nothing happens.</li>
    * </ul>
-   * Mails go into the outbox in the same transaction. The user row is locked without waiting: if
-   * another sign-up of the same address holds it, this one does nothing (that one does the work),
-   * so requests never queue up and their timing cannot depend on the account's state.
+   * Mails go into the outbox in the same transaction. Sign-ups of one address are serialised by a
+   * lock that is tried, not waited for: if another sign-up of the address holds it, this one does
+   * nothing (that one does the work). No request queues up, and a race causes no database error,
+   * so the address never reaches the application or database logs.
    */
   public void register(@Valid SignUpRequestDto request) {
     final String email = EmailAddresses.normalize(request.email());
     try {
       transactions.executeWithoutResult(status -> registerInTransaction(email));
-    } catch (DuplicateEmail | PessimisticLockingFailureException _) {
-      // Another sign-up of the same address is running or has just created the account: that one
-      // does the work. Rolled back, nothing is sent for this request.
+    } catch (DuplicateEmail _) {
+      // Only if a row for the address was created outside sign-up meanwhile. Rolled back, nothing
+      // is sent for this request.
     }
   }
 
   private void registerInTransaction(String email) {
-    var existing = userRepository.findByEmailForUpdateNoWait(email);
+    if (!userRepository.tryLockSignUp(email)) {
+      return; // another sign-up of this address is running
+    }
+    // Waits only for a short confirmation transaction holding the row (VerificationService).
+    var existing = userRepository.findByEmailForUpdate(email);
     if (existing.isEmpty()) {
       var user = userMapper.toEntity(new UserRequestDto(email, null));
       try {
-        // Flush now: a concurrent sign-up for the same address fails here, inside the transaction.
+        // Flush now, so a collision (a row created outside sign-up) fails inside the transaction.
         userRepository.saveAndFlush(user);
       } catch (DataIntegrityViolationException e) {
         // A fresh row can only collide on the e-mail address (no other unique value is set). The

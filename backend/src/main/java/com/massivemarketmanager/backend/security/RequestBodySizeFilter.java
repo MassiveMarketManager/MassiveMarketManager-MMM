@@ -16,21 +16,20 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Bounds the request body of the unauthenticated auth endpoints. Their bodies are a few hundred
- * bytes; without a bound, anyone could make the server read and parse megabytes of JSON before
- * field validation even runs. A declared length over the limit is rejected at once (413); a body
- * without a declared length is cut off while reading.
+ * Bounds the request body of every request. The only endpoints with a body are the auth endpoints
+ * (a few hundred bytes, mostly unauthenticated); without a bound, anyone could make the server read
+ * and parse megabytes of JSON before field validation even runs. A declared length over the limit
+ * is rejected at once (413); a body without a declared length is cut off while reading.
+ *
+ * <p>Applies to all paths on purpose: matching paths here would have to decode and normalise them
+ * exactly like Spring MVC and Security do (a percent-encoded path once slipped past a prefix
+ * check). An endpoint that needs larger bodies must be exempted explicitly, with its own limit.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
-public class AuthRequestSizeFilter extends OncePerRequestFilter {
+public class RequestBodySizeFilter extends OncePerRequestFilter {
 
   static final int MAX_BODY_BYTES = 8 * 1024;
-
-  @Override
-  protected boolean shouldNotFilter(HttpServletRequest request) {
-    return !request.getRequestURI().startsWith("/api/auth/");
-  }
 
   @Override
   protected void doFilterInternal(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response,

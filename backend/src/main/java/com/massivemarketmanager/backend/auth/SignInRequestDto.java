@@ -13,4 +13,10 @@ public record SignInRequestDto(
         @NotBlank @Size(min = 8, max = 72) String password
         // @NotNull UUID deviceId,
         // @Size(max = 32) Map<@NotBlank String, @Size(max = 128) String> metadata
-) {}
+) {
+  /** Never prints the values: they are secrets or personal data, and records end up in logs. */
+  @Override
+  public String toString() {
+    return "SignInRequestDto[email=<redacted>, password=<redacted>]";
+  }
+}
