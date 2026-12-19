@@ -5,12 +5,15 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter }
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Toaster } from "@/components/ui/sonner"
-import { Eye, EyeOff, Loader2Icon, PartyPopper, XCircle, KeyRound } from "lucide-react"
+import { Eye, EyeOff, Loader2Icon, PartyPopper, XCircle, KeyRound, WifiOff } from "lucide-react"
 import { Button } from '@/components/ui/button'
 
 import { toast } from "sonner"
 import { apiClient } from "@/lib/apiClient"
 import { forgetVerificationToken, onVerificationToken, verificationToken } from "@/lib/verificationLink"
+
+/** Answers that mean this link will never work; anything else (network, 429, 5xx) may pass. */
+const LINK_PROBLEMS = new Set(["INVALID_LINK", "LINK_EXPIRED", "ALREADY_CONFIRMED"])
 
 // Same bounds as the backend's request validation.
 const MIN_PASSWORD = 8
@@ -21,13 +24,16 @@ const MAX_PASSWORD = 72
  * mailbox enters the address it was sent to and chooses the account's password. The token was
  * taken from the URL fragment before the app started (verificationLink.js).
  *
- * States: checking → form → done, or problem (with the backend's error code).
+ * States: checking → form → done; problem (the link cannot be used, with the backend's code);
+ * unreachable (the check failed for another reason: the link may still work, so it can be retried).
  */
 export default function VerifyEmailForm() {
   const navigate = useNavigate()
   const [token, setToken] = useState(verificationToken)
   const [state, setState] = useState(token ? "checking" : "problem")
   const [problem, setProblem] = useState(token ? null : "MISSING")
+  const [unreachable, setUnreachable] = useState(null)
+  const [checkRun, setCheckRun] = useState(0)
 
   const [email, setEmail] = useState("")
   const [password1, setPassword1] = useState("")
@@ -54,11 +60,21 @@ export default function VerifyEmailForm() {
       .then(() => { if (!cancelled) setState("form") })
       .catch((e) => {
         if (cancelled) return
-        setProblem(e.code || "ERROR")
-        setState("problem")
+        if (LINK_PROBLEMS.has(e.code)) {
+          setProblem(e.code)
+          setState("problem")
+        } else {
+          setUnreachable(e.message)
+          setState("unreachable")
+        }
       })
     return () => { cancelled = true }
-  }, [token])
+  }, [token, checkRun])
+
+  const retryCheck = () => {
+    setState("checking")
+    setCheckRun((n) => n + 1)
+  }
 
   const tooShort = password1.length > 0 && password1.length < MIN_PASSWORD
   const tooLong = password1.length > MAX_PASSWORD
@@ -80,10 +96,10 @@ export default function VerifyEmailForm() {
     } catch (err) {
       if (err.code === "INVALID_LINK_OR_EMAIL") {
         setEmailError(err.message) // stays on the form; the link stops working after a few tries
-      } else if (err.code) {
+      } else if (LINK_PROBLEMS.has(err.code)) {
         setProblem(err.code)
         setState("problem")
-      } else {
+      } else { // network, 429, 5xx, validation: the link may still work, stay on the form
         toast.error("Could not confirm", {
           description: err.status === 400 ? "Please check your input." : err.message,
           icon: <XCircle className="h-5 w-5 text-red-500" />,
@@ -101,11 +117,14 @@ export default function VerifyEmailForm() {
       <Card>
         <div className="flex justify-center my-2">
           <div className={cn("rounded-full p-4",
-            state === "checking" ? "bg-blue-100" : state === "problem" ? "bg-red-100" : "bg-green-100")}>
+            state === "checking" ? "bg-blue-100"
+              : state === "problem" ? "bg-red-100"
+              : state === "unreachable" ? "bg-amber-100" : "bg-green-100")}>
             {state === "checking" && <Loader2Icon className="h-8 w-8 text-blue-500 animate-spin" />}
             {state === "form" && <KeyRound className="h-8 w-8 text-green-500" />}
             {state === "done" && <PartyPopper className="h-8 w-8 text-green-500" />}
             {state === "problem" && <XCircle className="h-8 w-8 text-red-500" />}
+            {state === "unreachable" && <WifiOff className="h-8 w-8 text-amber-600" />}
           </div>
         </div>
 
@@ -203,6 +222,22 @@ export default function VerifyEmailForm() {
               <Button onClick={() => navigate("/auth/sign-in", { state: { email: email.trim() } })}
                 variant="outline" className="text-green-600">
                 Go to Sign In
+              </Button>
+            </CardFooter>
+          </>
+        )}
+
+        {state === "unreachable" && (
+          <>
+            <CardHeader className="items-center text-center">
+              <CardTitle className="text-xl">Could not check your link</CardTitle>
+              <CardDescription className="text-md">
+                {unreachable} Your link may still work.
+              </CardDescription>
+            </CardHeader>
+            <CardFooter className="flex justify-center pt-10">
+              <Button onClick={retryCheck} variant="outline" className="text-green-600">
+                Try again
               </Button>
             </CardFooter>
           </>
