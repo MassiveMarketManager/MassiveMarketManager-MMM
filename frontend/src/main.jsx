@@ -1,3 +1,6 @@
+// First import, on purpose: moves the confirmation token out of the address bar before any other
+// module is evaluated (see verificationLink.js).
+import "@/lib/verificationLink"
 import { StrictMode } from 'react'
 import { BrowserRouter } from "react-router-dom"
 import ReactDOM from "react-dom/client"
