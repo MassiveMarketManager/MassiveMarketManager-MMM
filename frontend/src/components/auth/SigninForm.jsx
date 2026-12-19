@@ -17,14 +17,15 @@ import { useNavigate, useLocation } from "react-router-dom"
 import { useAuth } from "@/context/AuthContext"
 
 export default function SigninForm() {
-  const [email, setEmail] = useState("")
-  const [password, setPassword] = useState("")
-  const [loading, setLoading] = useState(false)
-  const [showPassword, setShowPassword] = useState(false)
-
   const navigate = useNavigate()
   const location = useLocation()
   const { login } = useAuth()
+
+  // Filled in after confirming the address (router state, never the URL).
+  const [email, setEmail] = useState(location.state?.email || "")
+  const [password, setPassword] = useState("")
+  const [loading, setLoading] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -38,7 +39,9 @@ export default function SigninForm() {
       navigate(redirectTo, { replace: true })
     } catch (err) {
       toast.error("Login failed", {
-        description: err?.message || "Invalid email or password",
+        // A malformed address or a too short password is rejected by validation (400); to the
+        // user it is the same as wrong credentials.
+        description: err.status === 400 ? "Wrong email or password." : err.message,
         position: "top-center",
         icon: <XCircle className="h-5 w-5 text-red-500" />,
       })
@@ -68,6 +71,7 @@ export default function SigninForm() {
               <Input
                 id="email"
                 type="email"
+                autoComplete="email"
                 required
                 value={email}
                 placeholder="m@example.com"
@@ -81,6 +85,7 @@ export default function SigninForm() {
                 <Input
                   id="password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
                   required
                   placeholder="password"
                   value={password}

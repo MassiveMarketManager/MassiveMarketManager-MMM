@@ -20,29 +20,41 @@ export function clearAuthTokens() {
 }
 
 /**
- * Extract a human-readable error message from a backend error payload.
+ * Texts for the error codes the backend sends as {"error": "<CODE>"}. The backend never sends
+ * messages, stack traces or validation details (spring.web.error.include-message=never), so
+ * anything else gets a text by status. A new endpoint with errors the user can act on (e.g.
+ * "insufficient balance") returns its own code, and its text is added here.
  */
-function extractErrorMessage(payload, status) {
-  if (typeof payload === "string" && payload) return payload
-  if (payload && typeof payload === "object") {
-    if (payload.detail) return payload.detail
-    if (payload.message) return payload.message
-    if (Array.isArray(payload.errors) && payload.errors.length) {
-      return payload.errors
-        .map((e) => e.defaultMessage || e.message || `${e.field || "field"} invalid`)
-        .slice(0, 2)
-        .join("; ")
-    }
-  }
-  return `HTTP ${status}`
+const ERROR_MESSAGES = {
+  INVALID_CREDENTIALS: "Wrong email or password.",
+  INVALID_LINK: "This link cannot be used. Sign up again with your email address to get a new one.",
+  LINK_EXPIRED: "This link has expired. Sign up again with your email address to get a new one.",
+  ALREADY_CONFIRMED: "This email address is already confirmed. You can sign in.",
+  INVALID_LINK_OR_EMAIL: "This is not the email address this link was sent to.",
+}
+
+function messageForStatus(status) {
+  if (status === 400) return "Please check your input."
+  if (status === 401) return "Please sign in."
+  if (status === 403) return "You are not allowed to do this."
+  if (status === 413) return "The request is too large."
+  if (status === 429) return "Too many attempts. Please wait a moment and try again."
+  return "Something went wrong. Please try again later."
 }
 
 export class ApiError extends Error {
-  constructor(message, status, payload) {
-    super(message)
+  constructor(status, payload) {
+    // Only the backend's own codes (UPPER_SNAKE). Spring's default error body also has an "error"
+    // field, holding the reason phrase ("Bad Request"); that is not a code.
+    const code = payload && typeof payload === "object" && typeof payload.error === "string"
+      && /^[A-Z][A-Z0-9_]*$/.test(payload.error)
+      ? payload.error
+      : null
+    super(ERROR_MESSAGES[code] ?? messageForStatus(status))
     this.name = "ApiError"
     this.status = status
-    this.payload = payload
+    /** The backend's error code, e.g. "LINK_EXPIRED", or null. */
+    this.code = code
   }
 }
 
@@ -73,20 +85,25 @@ export async function request(path, { method = "GET", body, auth = true, headers
     }
   }
 
-  const res = await fetch(url, {
-    method,
-    headers: finalHeaders,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  let res
+  try {
+    res = await fetch(url, {
+      method,
+      headers: finalHeaders,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    })
+  } catch {
+    throw new ApiError(0, null) // network error: no response at all
+  }
 
-  if (res.status === 204) return null
+  if (res.status === 202 || res.status === 204) return null
 
   const contentType = res.headers.get("content-type") || ""
   const isJson = contentType.includes("application/json")
   const payload = isJson ? await res.json().catch(() => null) : await res.text()
 
   if (!res.ok) {
-    throw new ApiError(extractErrorMessage(payload, res.status), res.status, payload)
+    throw new ApiError(res.status, payload)
   }
 
   return payload
