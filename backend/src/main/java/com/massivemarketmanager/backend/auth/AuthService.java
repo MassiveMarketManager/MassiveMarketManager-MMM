@@ -129,8 +129,6 @@ public class AuthService {
     }
   }
 
-  public void resendVerification(@NotBlank String email) { /* TODO: implement this method */ }
-
   public AuthResponseDto signIn(@Valid SignInRequestDto request) throws AuthException {
     final String email = EmailAddresses.normalize(request.email());
     final String rawPassword = request.password() == null ? "" : request.password();
