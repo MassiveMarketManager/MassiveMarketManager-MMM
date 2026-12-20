@@ -87,12 +87,6 @@ public class AuthController {
     return ResponseEntity.noContent().build();
   }
 
-  @PostMapping("/resend-verification")
-  public ResponseEntity<Void> resend(@Valid @RequestBody ResendVerificationRequest request) {
-    authService.resendVerification(request.email());
-    return ResponseEntity.noContent().build();
-  }
-
   @PostMapping("/sign-in")
   public ResponseEntity<AuthResponseDto> signIn(@Valid @RequestBody SignInRequestDto request) throws AuthException {
     AuthResponseDto body = authService.signIn(request);

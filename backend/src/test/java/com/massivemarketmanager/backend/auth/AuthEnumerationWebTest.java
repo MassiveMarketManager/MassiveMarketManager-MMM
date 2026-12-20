@@ -215,4 +215,17 @@ class AuthEnumerationWebTest {
         .andReturn().getResponse().getStatus();
     assertThat(status).isEqualTo(413);
   }
+  /**
+   * #44: asking for the mail again is signing up again (same 202, at most two live links). The old
+   * endpoint did nothing and answered success; it is gone, and a request to it touches nothing.
+   */
+  @Test
+  void theOldResendEndpointNoLongerExists() throws Exception {
+    int status = mvc.perform(post("/api/auth/resend-verification").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"email\":\"" + KNOWN + "\"}"))
+        .andReturn().getResponse().getStatus();
+
+    assertThat(status).isEqualTo(404);
+    org.mockito.Mockito.verifyNoInteractions(users, mails, verificationService);
+  }
 }
