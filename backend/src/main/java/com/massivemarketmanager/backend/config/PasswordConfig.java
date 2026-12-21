@@ -16,6 +16,8 @@ public class PasswordConfig {
 
     // Argon2id, OWASP recommendation: 19 MiB of memory, 2 passes, 1 lane. The parameters are stored
     // in every hash, so they can be raised later: sign-in then re-hashes the password it was given.
+    // That works between Argon2id parameters only. The BCrypt hashes used before are not readable on
+    // purpose: there were no real accounts, and production starts with an empty database.
     private static final int MEMORY_KIB = 19 * 1024;
     private static final int ITERATIONS = 2;
     private static final int PARALLELISM = 1;
