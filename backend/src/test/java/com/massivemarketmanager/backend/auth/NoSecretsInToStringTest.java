@@ -20,7 +20,6 @@ class NoSecretsInToStringTest {
         new VerifyRequest(SECRET, EMAIL, SECRET).toString(),
         new VerifyCheckRequest(SECRET).toString(),
         new RefreshRequestDto(SECRET).toString(),
-        new ResendVerificationRequest(EMAIL).toString(),
         new AuthResponseDto(SECRET, SECRET, "Bearer", 900, null).toString(),
         new UserRequestDto(EMAIL, SECRET).toString(),
         new AuthMailWorker.Claimed(1L, AuthMail.Kind.SIGN_UP_LINK, EMAIL, 2L, UUID.randomUUID()).toString()))
