@@ -2,16 +2,7 @@
 import { useTheme } from "@/components/theme-provider"
 import { Sun, Moon } from "lucide-react"
 export function ThemeToggle() {
-    const { theme, setTheme } = useTheme()
-
-    const toggleTheme = () => {
-    if (theme === "light") setTheme("dark")
-    else if (theme === "dark") setTheme("light")
-    else {
-      const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches
-      setTheme(systemDark ? "light" : "dark")
-    }
-  }
+  const { resolvedTheme, toggleTheme } = useTheme()
 
   return (
     <button
@@ -22,7 +13,7 @@ export function ThemeToggle() {
       <span className="sr-only">Toggle theme</span>
       <span
         className={`${
-          theme === "dark" ? "translate-x-7" : "translate-x-1"
+          resolvedTheme === "dark" ? "translate-x-7" : "translate-x-1"
         } inline-block h-6 w-6 transform rounded-full bg-background shadow-lg transition-transform duration-200 ease-in-out`}
       />
       {/* Icons */}
