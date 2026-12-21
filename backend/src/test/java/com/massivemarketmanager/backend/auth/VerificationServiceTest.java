@@ -39,10 +39,11 @@ class VerificationServiceTest {
   private final EmailVerificationTokenRepository repo = mock(EmailVerificationTokenRepository.class);
   private final UserRepository users = mock(UserRepository.class);
   private final RefreshTokenRepository refreshTokens = mock(RefreshTokenRepository.class);
+  private final CompromisedPasswords compromised = mock(CompromisedPasswords.class);
   private final PasswordEncoder encoder = spy(new BCryptPasswordEncoder(4)); // fast for tests
   private final AuthMailOutbox mails = mock(AuthMailOutbox.class);
   private final VerificationService service = new VerificationService(
-      repo, users, refreshTokens, encoder, TransactionOperations.withoutTransaction(), mails, CLOCK);
+      repo, users, refreshTokens, compromised, encoder, TransactionOperations.withoutTransaction(), mails, CLOCK);
 
   private Instant now() {
     return CLOCK.instant();
@@ -95,6 +96,30 @@ class VerificationServiceTest {
         .isInstanceOf(AuthException.class).hasMessage("INVALID_LINK");
     assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.PENDING);
     assertThat(token.getUser().getPasswordHash()).isNull();
+  }
+
+  @Test
+  void aCompromisedPasswordIsRefusedAndTheLinkStaysUsable() throws AuthException {
+    var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);
+    when(compromised.contains("passwordpassword", EMAIL)).thenReturn(true);
+
+    assertThatThrownBy(() -> service.verify("t", " Alice@Example.com ", "passwordpassword"))
+        .isInstanceOf(AuthException.class).hasMessage("PASSWORD_COMPROMISED");
+    assertThat(token.isUsed()).isFalse();
+    assertThat(token.getFailedChecks()).isZero();
+    verify(encoder, never()).encode(any());
+
+    service.verify("t", EMAIL, NEW_PASSWORD);
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+  }
+
+  /** Only the holder of a link who knows the address can make the server ask the breach database. */
+  @Test
+  void aWrongAddressAsksNothingAboutThePassword() {
+    link(AccountStatus.PENDING, now().plusSeconds(600), false);
+
+    assertThatThrownBy(() -> service.verify("t", "guess@example.com", NEW_PASSWORD)).hasMessage("INVALID_LINK_OR_EMAIL");
+    org.mockito.Mockito.verifyNoInteractions(compromised);
   }
 
   /** The address is compared under the user-row lock, never against a stale read. */

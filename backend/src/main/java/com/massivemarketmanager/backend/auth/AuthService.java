@@ -154,11 +154,25 @@ public class AuthService {
     if (user.getAccountStatus() == DELETED)     throw new AuthException("ACCOUNT_DELETED");
 
     if (passwordEncoder.upgradeEncoding(user.getPasswordHash())) {
-      user.setPasswordHash(passwordEncoder.encode(rawPassword));
-      userRepository.save(user);
+      upgradeHash(user, rawPassword);
     }
 
     return issueTokens(user);
+  }
+
+  /**
+   * The stored hash was made with older parameters: hash the password again (sign-in is the only
+   * moment it is known). Writes just this column, and only if the hash is still the one that was
+   * checked, so a password changed in the meantime is not overwritten.
+   */
+  private void upgradeHash(User user, String rawPassword) {
+    try {
+      String upgraded = passwordEncoder.encode(rawPassword);
+      transactions.executeWithoutResult(status ->
+          userRepository.replacePasswordHash(user.getId(), user.getPasswordHash(), upgraded));
+    } catch (PasswordHashingBusyException _) {
+      // The password was right: sign in now, upgrade next time.
+    }
   }
 
   /**

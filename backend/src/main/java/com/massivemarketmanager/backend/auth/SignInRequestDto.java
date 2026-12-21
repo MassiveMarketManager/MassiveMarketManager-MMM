@@ -10,7 +10,7 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record SignInRequestDto(
         @NotBlank @ValidEmail String email,
-        @NotBlank @Size(min = 8, max = 72) String password
+        @NotBlank @ValidPassword String password // no minimum: too short is just wrong
         // @NotNull UUID deviceId,
         // @Size(max = 32) Map<@NotBlank String, @Size(max = 128) String> metadata
 ) {

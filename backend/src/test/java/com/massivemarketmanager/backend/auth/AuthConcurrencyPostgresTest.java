@@ -59,6 +59,7 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
   @Autowired PasswordEncoder encoder;
 
   @MockitoBean MailService mail;
+  @MockitoBean CompromisedPasswords compromised; // no network in tests
   @MockitoBean TokenService tokenService;
 
   private static String address(String prefix) {

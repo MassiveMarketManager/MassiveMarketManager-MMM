@@ -49,6 +49,7 @@ public class VerificationService {
   private final EmailVerificationTokenRepository repo;
   private final UserRepository users;
   private final RefreshTokenRepository refreshTokens;
+  private final CompromisedPasswords compromisedPasswords;
   private final PasswordEncoder passwordEncoder;
   private final TransactionOperations transactions;
   private final AuthMailOutbox mails;
@@ -106,6 +107,9 @@ public class VerificationService {
    *   <li>The e-mail address is compared in a short transaction under the user-row lock, so
    *       concurrent guesses are counted one by one and the limit of {@link #MAX_FAILED_CHECKS}
    *       wrong addresses holds. A leaked link alone (synced history, screenshot) is not enough.</li>
+   *   <li>A password that is known from breaches or easy to guess is refused; the link stays
+   *       usable. Asked this late so that only the holder of a link can cause requests to the
+   *       breach database.</li>
    *   <li>The password is hashed outside any transaction.</li>
    *   <li>A transaction locks the user row and checks everything again, so two submissions or two
    *       links cannot both succeed. It sets the password, activates the account, voids the other
@@ -133,6 +137,10 @@ public class VerificationService {
     });
     if (addressProblem != null) {
       throw addressProblem;
+    }
+
+    if (compromisedPasswords.contains(rawPassword, address)) {
+      throw new AuthException("PASSWORD_COMPROMISED");
     }
 
     String passwordHash = passwordEncoder.encode(rawPassword);

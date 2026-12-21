@@ -1,7 +1,9 @@
 package com.massivemarketmanager.backend.exception;
 
+import com.massivemarketmanager.backend.auth.PasswordHashingBusyException;
 import jakarta.security.auth.message.AuthException;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -26,6 +28,15 @@ public class GlobalExceptionHandler {
     return ResponseEntity
         .status(status)
         .body(Map.of("error", ex.getMessage()));
+  }
+
+  /** Same answer for every address and password: it depends only on the load. */
+  @ExceptionHandler(PasswordHashingBusyException.class)
+  public ResponseEntity<Map<String, String>> handleBusy() {
+    return ResponseEntity
+        .status(HttpStatus.SERVICE_UNAVAILABLE)
+        .header(HttpHeaders.RETRY_AFTER, "2")
+        .body(Map.of("error", "SERVER_BUSY"));
   }
 
   /**

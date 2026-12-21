@@ -228,4 +228,29 @@ class AuthEnumerationWebTest {
     assertThat(status).isEqualTo(404);
     org.mockito.Mockito.verifyNoInteractions(users, mails, verificationService);
   }
+  /**
+   * At the hashing limit everyone gets the same 503, known or not, and never a 500. Broken text in
+   * a password is an ordinary bad request.
+   */
+  @Test
+  void aBusyServerAnswersTheSameForEveryAddress() throws Exception {
+    known(AccountStatus.ACTIVE);
+    org.mockito.Mockito.doThrow(new PasswordHashingBusyException()).when(users).findByEmail(anyString());
+
+    for (String email : List.of(KNOWN, UNKNOWN)) {
+      var response = mvc.perform(post("/api/auth/sign-in").contentType(MediaType.APPLICATION_JSON)
+          .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}")).andReturn().getResponse();
+      assertThat(response.getStatus()).isEqualTo(503);
+      assertThat(response.getHeader("Retry-After")).isEqualTo("2");
+      assertThat(response.getContentAsString()).isEqualTo("{\"error\":\"SERVER_BUSY\"}");
+    }
+  }
+
+  @Test
+  void brokenTextInAPasswordIsABadRequestNotAServerError() throws Exception {
+    int status = mvc.perform(post("/api/auth/sign-in").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"email\":\"" + KNOWN + "\",\"password\":\"half a pair \\ud800\"}"))
+        .andReturn().getResponse().getStatus();
+    assertThat(status).isEqualTo(400);
+  }
 }

@@ -170,6 +170,10 @@ services:
       target: runtime
     container_name: mmm_backend_dev
     profiles: ["dev"]
+    # The JVM sizes its heap from this limit (Dockerfile). Without one it would take its share of the
+    # whole host, next to PostgreSQL and Vault. No swap: passwords and keys never reach the disk.
+    mem_limit: 1g
+    memswap_limit: 1g
     depends_on:
       postgres: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -259,6 +263,10 @@ services:
       target: runtime
     container_name: mmm_backend
     profiles: ["prod"]
+    # The JVM sizes its heap from this limit (Dockerfile). Without one it would take its share of the
+    # whole host, next to PostgreSQL and Vault. No swap: passwords and keys never reach the disk.
+    mem_limit: 1g
+    memswap_limit: 1g
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }

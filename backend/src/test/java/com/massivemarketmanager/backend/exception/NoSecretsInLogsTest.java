@@ -55,7 +55,8 @@ class NoSecretsInLogsTest {
 
   @Test
   void rejectedPasswordsAndAddressesAreNotLogged(CapturedOutput output) throws Exception {
-    assertThat(send("/api/auth/sign-in", "{\"email\":\"alice@example.com\",\"password\":\"Sh0rtPw\"}")).isEqualTo(400);
+    assertThat(send("/api/auth/sign-in", "{\"email\":\"alice@example.com\",\"password\":\"Sh0rtPw"
+        + "x".repeat(130) + "\"}")).isEqualTo(400); // over the maximum
     assertThat(send("/api/auth/verify",
         "{\"token\":\"t\",\"email\":\"alice@example.com\",\"password\":\"An0ther\"}")).isEqualTo(400);
     assertThat(send("/api/auth/sign-up", "{\"email\":\"\\\"odd,local\\\"@example.com\"}")).isEqualTo(400);

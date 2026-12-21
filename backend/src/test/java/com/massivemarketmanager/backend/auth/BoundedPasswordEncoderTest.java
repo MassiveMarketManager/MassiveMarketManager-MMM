@@ -1,0 +1,164 @@
+package com.massivemarketmanager.backend.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.massivemarketmanager.backend.config.PasswordConfig;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+
+class BoundedPasswordEncoderTest {
+
+  private final ExecutorService pool = Executors.newCachedThreadPool();
+
+  @AfterEach
+  void stop() {
+    pool.shutdownNow();
+  }
+
+  /** Holds every hash until released and records how many ran at the same time. */
+  private static final class SlowEncoder implements PasswordEncoder {
+    final CountDownLatch release = new CountDownLatch(1);
+    final AtomicInteger running = new AtomicInteger();
+    final AtomicInteger most = new AtomicInteger();
+
+    @Override
+    public String encode(CharSequence raw) {
+      most.accumulateAndGet(running.incrementAndGet(), Math::max);
+      try {
+        release.await(10, TimeUnit.SECONDS);
+        return "hash";
+      } catch (InterruptedException e) {
+        throw new IllegalStateException(e);
+      } finally {
+        running.decrementAndGet();
+      }
+    }
+
+    @Override
+    public boolean matches(CharSequence raw, String encoded) {
+      return "hash".equals(encode(raw));
+    }
+  }
+
+  private static void eventually(java.util.function.BooleanSupplier condition) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!condition.getAsBoolean()) {
+      assertThat(System.nanoTime()).as("condition not met in time").isLessThan(end);
+      Thread.sleep(5);
+    }
+  }
+
+  @Test
+  void neverRunsMoreHashesAtOnceThanAllowedAndServesTheWaitingOnes() throws Exception {
+    var slow = new SlowEncoder();
+    var encoder = new BoundedPasswordEncoder(slow, 2, 50, Duration.ofSeconds(10));
+    List<Future<Boolean>> results = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      results.add(pool.submit(() -> encoder.matches("pw", "hash")));
+    }
+    eventually(() -> slow.running.get() == 2);
+    Thread.sleep(100); // time for a third one to slip through, if it could
+
+    slow.release.countDown();
+
+    for (var result : results) {
+      assertThat(result.get(5, TimeUnit.SECONDS)).isTrue();
+    }
+    assertThat(slow.most).hasValue(2);
+  }
+
+  /** The waiting line is bounded too, or waiting requests would use up all request threads. */
+  @Test
+  void refusesAtOnceWhenTheWaitingLineIsFullAndRecoversAfterwards() throws Exception {
+    var slow = new SlowEncoder();
+    var encoder = new BoundedPasswordEncoder(slow, 1, 0, Duration.ofSeconds(10));
+    var first = pool.submit(() -> encoder.encode("pw"));
+    eventually(() -> slow.running.get() == 1);
+
+    long started = System.nanoTime();
+    assertThatThrownBy(() -> encoder.encode("pw")).isInstanceOf(PasswordHashingBusyException.class);
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+
+    slow.release.countDown();
+    assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("hash");
+    assertThat(encoder.encode("pw")).isEqualTo("hash");
+  }
+
+  @Test
+  void givesUpAfterTheMaximumWait() throws Exception {
+    var slow = new SlowEncoder();
+    var encoder = new BoundedPasswordEncoder(slow, 1, 5, Duration.ofMillis(50));
+    pool.submit(() -> encoder.encode("pw"));
+    eventually(() -> slow.running.get() == 1);
+
+    assertThatThrownBy(() -> encoder.matches("pw", "hash")).isInstanceOf(PasswordHashingBusyException.class);
+    slow.release.countDown();
+  }
+
+  @Test
+  void aFailingHashGivesItsSlotBack() {
+    var failing = new PasswordEncoder() {
+      @Override
+      public String encode(CharSequence raw) {
+        throw new IllegalStateException("boom");
+      }
+
+      @Override
+      public boolean matches(CharSequence raw, String encoded) {
+        return true;
+      }
+    };
+    var encoder = new BoundedPasswordEncoder(failing, 1, 0, Duration.ofMillis(50));
+
+    assertThatThrownBy(() -> encoder.encode("pw")).hasMessage("boom");
+    assertThat(encoder.matches("pw", "x")).isTrue();
+  }
+
+  // ----- the encoder the application uses -----
+
+  private final PasswordEncoder real = new PasswordConfig().passwordEncoder(0, 50, Duration.ofSeconds(5));
+
+  @Test
+  void usesArgon2idWithTheOwaspParameters() {
+    assertThat(real.encode("the owner's own password")).startsWith("$argon2id$v=19$m=19456,t=2,p=1$");
+  }
+
+  /** F7: BCrypt refused more than 72 bytes and ignored the rest when checking. */
+  @Test
+  void longNonLatinPasswordsWorkAndEveryCharacterCounts() {
+    String hash = real.encode("я".repeat(128)); // 256 bytes
+
+    assertThat(real.matches("я".repeat(128), hash)).isTrue();
+    assertThat(real.matches("я".repeat(127) + "ю", hash)).isFalse();
+    assertThat(real.matches("я".repeat(127), hash)).isFalse();
+  }
+
+  /** "ä" typed as one character on one device and as "a" plus an accent on another. */
+  @Test
+  void theSameTextMatchesHoweverTheDeviceEncodesIt() {
+    String composed = "Stra\u00dfenb\u00e4ume im Herbst";
+    String decomposed = "Stra\u00dfenba\u0308ume im Herbst";
+
+    assertThat(composed).isNotEqualTo(decomposed);
+    assertThat(real.matches(decomposed, real.encode(composed))).isTrue();
+    assertThat(real.matches(composed, real.encode(decomposed))).isTrue();
+  }
+
+  @Test
+  void hashesWithOlderParametersAreRecognisedForUpgrade() {
+    assertThat(real.upgradeEncoding(new Argon2PasswordEncoder(16, 32, 1, 8192, 1).encode("x"))).isTrue();
+    assertThat(real.upgradeEncoding(real.encode("x"))).isFalse();
+  }
+}

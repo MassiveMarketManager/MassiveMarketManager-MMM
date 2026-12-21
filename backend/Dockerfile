@@ -33,8 +33,10 @@ USER app
 WORKDIR /opt/app
 COPY --from=build /app/target/*.jar /opt/app/app.jar
 
-# Container-aware JVM defaults
-ENV JAVA_TOOL_OPTIONS="-XX:+ExitOnOutOfMemoryError -XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0 -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
+# Container-aware JVM defaults. Half of the container's memory for the heap: password hashing
+# (Argon2id) allocates so much that the heap really grows to its maximum, and the JVM needs a few
+# hundred MB besides it. With 75% of 1 GB the kernel killed the container under load.
+ENV JAVA_TOOL_OPTIONS="-XX:+ExitOnOutOfMemoryError -XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
 
 EXPOSE 9000
 ENTRYPOINT ["java","-jar","/opt/app/app.jar"]
