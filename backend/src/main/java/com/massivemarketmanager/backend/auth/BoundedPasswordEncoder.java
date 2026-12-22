@@ -56,6 +56,11 @@ public final class BoundedPasswordEncoder implements PasswordEncoder {
     return delegate.upgradeEncoding(encodedPassword);
   }
 
+  /** Requests currently waiting for a slot. */
+  int waiting() {
+    return waiting.get();
+  }
+
   private <T> T withSlot(Supplier<T> hashing) {
     acquireSlot();
     try {

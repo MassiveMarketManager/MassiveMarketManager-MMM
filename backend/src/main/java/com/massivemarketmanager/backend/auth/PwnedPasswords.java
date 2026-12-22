@@ -4,7 +4,9 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
@@ -34,6 +36,8 @@ class PwnedPasswords {
 
   private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(1);
   private static final Duration READ_TIMEOUT = Duration.ofSeconds(2);
+  /** One line of an answer: the rest of a SHA-1 and how often it was seen (0 = padding). */
+  private static final Pattern LINE = Pattern.compile("[0-9A-F]{35}:\\d+");
   /** Real answers are around 80 KB. */
   private static final int MAX_ANSWER_BYTES = 1024 * 1024;
 
@@ -64,11 +68,22 @@ class PwnedPasswords {
         unavailable.occurred("HTTP " + response.getStatusCode().value());
         return new Answer(new byte[0]);
       }
-      return new Answer(response.getBody().readNBytes(MAX_ANSWER_BYTES));
+      byte[] answer = response.getBody().readNBytes(MAX_ANSWER_BYTES);
+      if (answer.length == MAX_ANSWER_BYTES || !isHashList(answer)) {
+        unavailable.occurred("unusable answer");
+        return new Answer(new byte[0]);
+      }
+      return new Answer(answer);
     } catch (IOException e) {
       unavailable.occurred(e.getClass().getSimpleName());
       return new Answer(new byte[0]);
     }
+  }
+
+  /** Padding guarantees hundreds of lines: an empty, cut off or foreign page is not a "no". */
+  private static boolean isHashList(byte[] answer) {
+    String text = new String(answer, StandardCharsets.US_ASCII);
+    return !text.isBlank() && text.lines().allMatch(line -> LINE.matcher(line).matches());
   }
 
   private record Answer(byte[] bytes) implements ClientHttpResponse {

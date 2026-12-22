@@ -23,9 +23,16 @@ public interface EmailVerificationTokenRepository extends JpaRepository<EmailVer
    * would block new links until it expires.
    */
   @Query("select count(t) from EmailVerificationToken t where t.user = :user and t.purpose = :purpose "
-      + "and t.used = false and t.expiresAt > :now and t.failedChecks < :maxFailedChecks")
+      + "and t.used = false and t.expiresAt > :now and t.failedChecks < :maxFailedChecks "
+      + "and t.passwordLookups < :maxPasswordLookups")
   long countLive(@Param("user") User user, @Param("purpose") TokenPurpose purpose, @Param("now") Instant now,
-      @Param("maxFailedChecks") int maxFailedChecks);
+      @Param("maxFailedChecks") int maxFailedChecks, @Param("maxPasswordLookups") int maxPasswordLookups);
+
+  /** Counts one more password lookup, unless the limit is reached (then 0 rows). Atomic. */
+  @Modifying
+  @Query("update EmailVerificationToken t set t.passwordLookups = t.passwordLookups + 1 "
+      + "where t.id = :id and t.passwordLookups < :max")
+  int reservePasswordLookup(@Param("id") Long id, @Param("max") int max);
 
   /**
    * After a successful use: every other unused token of the user for the same purpose becomes

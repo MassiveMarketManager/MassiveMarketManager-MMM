@@ -37,6 +37,9 @@ public final class EmailAddresses {
 
   /** Whether the normalised form of {@code raw} is an address this application accepts. */
   public static boolean isValid(String raw) {
+    if (raw == null || raw.strip().length() > MAX_LENGTH) {
+      return false; // before normalising, which is expensive for long texts full of accents
+    }
     String email = normalize(raw);
     int at = email.indexOf('@');
     return !email.isEmpty()

@@ -31,11 +31,12 @@ public class PasswordConfig {
             @Value("${app.auth.password-hashing.max-parallel:0}") int maxParallel,
             @Value("${app.auth.password-hashing.max-waiting:50}") int maxWaiting,
             @Value("${app.auth.password-hashing.max-wait:2s}") Duration maxWait) {
-        int slots = maxParallel > 0
-                ? maxParallel
-                : Math.min(Runtime.getRuntime().availableProcessors(), MAX_USEFUL_PARALLEL);
         return new BoundedPasswordEncoder(
                 new Argon2PasswordEncoder(SALT_BYTES, HASH_BYTES, PARALLELISM, MEMORY_KIB, ITERATIONS),
-                slots, maxWaiting, maxWait);
+                slots(maxParallel, Runtime.getRuntime().availableProcessors()), maxWaiting, maxWait);
+    }
+
+    static int slots(int configured, int cores) {
+        return configured > 0 ? configured : Math.min(cores, MAX_USEFUL_PARALLEL);
     }
 }

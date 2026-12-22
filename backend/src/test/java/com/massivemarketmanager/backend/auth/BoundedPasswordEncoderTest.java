@@ -107,6 +107,88 @@ class BoundedPasswordEncoderTest {
     slow.release.countDown();
   }
 
+  /** Every wait that ends must be counted out again, or nobody could queue after a while. */
+  @Test
+  void waitsThatEndedDoNotUseUpTheWaitingLine() throws Exception {
+    var slow = new SlowEncoder();
+    var encoder = new BoundedPasswordEncoder(slow, 1, 1, Duration.ofMillis(20));
+    pool.submit(() -> encoder.encode("pw"));
+    eventually(() -> slow.running.get() == 1);
+
+    for (int i = 0; i < 5; i++) {
+      assertThatThrownBy(() -> encoder.encode("pw")).isInstanceOf(PasswordHashingBusyException.class);
+      assertThat(encoder.waiting()).isZero();
+    }
+    slow.release.countDown();
+  }
+
+  /**
+   * First come, first served: whoever just gave a slot back cannot take it again past the waiting
+   * ones. Overtaking is a race, hence the warm-up and the repetitions; in order it never fails.
+   */
+  @Test
+  void aNewRequestDoesNotOvertakeAWaitingOne() throws Exception {
+    List<String> order = java.util.Collections.synchronizedList(new ArrayList<>());
+    var gate = new java.util.concurrent.atomic.AtomicReference<>(new CountDownLatch(0));
+    var recording = new PasswordEncoder() {
+      @Override
+      public String encode(CharSequence raw) {
+        order.add(raw.toString());
+        if (raw.toString().equals("first")) {
+          try {
+            gate.get().await(5, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+          }
+        }
+        return "hash";
+      }
+
+      @Override
+      public boolean matches(CharSequence raw, String encoded) {
+        return true;
+      }
+    };
+    var encoder = new BoundedPasswordEncoder(recording, 1, 5, Duration.ofSeconds(5));
+    for (int i = 0; i < 20_000; i++) {
+      encoder.encode("warm-up");
+    }
+
+    for (int round = 0; round < 30; round++) {
+      order.clear();
+      gate.set(new CountDownLatch(1));
+      var greedy = pool.submit(() -> {
+        encoder.encode("first");
+        encoder.encode("again");
+      });
+      eventually(() -> !order.isEmpty());
+      var other = pool.submit(() -> encoder.encode("waiting"));
+      eventually(() -> encoder.waiting() == 1);
+      Thread.sleep(20); // counted, now surely queued
+      gate.get().countDown();
+      greedy.get(5, TimeUnit.SECONDS);
+      other.get(5, TimeUnit.SECONDS);
+      assertThat(order).containsExactly("first", "waiting", "again");
+    }
+  }
+
+  @Test
+  void anInterruptedWaitIsRefusedAndKeepsTheInterrupt() throws Exception {
+    var slow = new SlowEncoder();
+    var encoder = new BoundedPasswordEncoder(slow, 1, 5, Duration.ofSeconds(10));
+    pool.submit(() -> encoder.encode("pw"));
+    eventually(() -> slow.running.get() == 1);
+
+    Thread.currentThread().interrupt();
+    try {
+      assertThatThrownBy(() -> encoder.encode("pw")).isInstanceOf(PasswordHashingBusyException.class);
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+    slow.release.countDown();
+  }
+
   @Test
   void aFailingHashGivesItsSlotBack() {
     var failing = new PasswordEncoder() {

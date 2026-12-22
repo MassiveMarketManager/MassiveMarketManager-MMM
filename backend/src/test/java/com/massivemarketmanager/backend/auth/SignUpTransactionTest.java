@@ -44,7 +44,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({AuthService.class, VerificationService.class, AuthMailOutbox.class, AuthMailWorker.class,
+@Import({AuthService.class, VerificationService.class, PasswordBlocklist.class, AuthMailOutbox.class, AuthMailWorker.class,
     UserMapperImpl.class, PasswordConfig.class, TimeConfig.class})
 class SignUpTransactionTest extends PostgresTestDatabase {
 
@@ -58,7 +58,7 @@ class SignUpTransactionTest extends PostgresTestDatabase {
   @Autowired PasswordEncoder encoder;
 
   @MockitoBean MailService mail;
-  @MockitoBean CompromisedPasswords compromised; // no network in tests
+  @MockitoBean PwnedPasswords pwned; // no network in tests
   @MockitoBean TokenService tokenService;
   @MockitoBean RefreshTokenRepository refreshTokens;
 

@@ -50,4 +50,8 @@ public class EmailVerificationToken {
     /** Wrong e-mail addresses entered with this link. */
     @Column(nullable = false)
     private int failedChecks = 0;
+
+    /** Passwords this link made the server ask the breach database about. */
+    @Column(nullable = false)
+    private int passwordLookups = 0;
 }

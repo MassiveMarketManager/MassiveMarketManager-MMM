@@ -41,7 +41,7 @@ public @interface ValidPassword {
       if (password == null) {
         return true;
       }
-      if (!Passwords.isWellFormed(password)) {
+      if (Passwords.isTooLongToRead(password) || !Passwords.isWellFormed(password)) {
         return false;
       }
       int length = Passwords.length(password);

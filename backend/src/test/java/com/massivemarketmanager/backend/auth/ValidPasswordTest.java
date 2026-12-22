@@ -37,6 +37,26 @@ class ValidPasswordTest {
     assertThat(newPasswordAccepted("a\u0308".repeat(14))).isFalse();        // 14 times "ä", 28 code points raw
   }
 
+  /** Normalising thousands of accents costs as much as a hash, and no hashing slot limits it. */
+  @Test
+  void oversizedTextIsRefusedWithoutNormalisingIt() {
+    String accents = "a" + "\u0301\u0316".repeat(3000);
+    org.junit.jupiter.api.Assertions.assertTimeout(java.time.Duration.ofMillis(500), () -> {
+      for (int i = 0; i < 200; i++) {
+        assertThat(signInAccepted(accents)).isFalse();
+        assertThat(validator.validate(new SignUpRequestDto(accents + "@example.com"))).isNotEmpty();
+      }
+    });
+  }
+
+  /** The longest valid text: 128 characters that arrive fully decomposed. */
+  @Test
+  void theRawLimitNeverHitsAValidPassword() {
+    String decomposed = java.text.Normalizer.normalize("\u1f82".repeat(128), java.text.Normalizer.Form.NFD);
+    assertThat(decomposed).hasSize(512);
+    assertThat(newPasswordAccepted(decomposed)).isTrue();
+  }
+
   @Test
   void spacesAndAnyScriptAreAllowed() {
     assertThat(newPasswordAccepted("drei Birnen, zwei Äpfel")).isTrue();
