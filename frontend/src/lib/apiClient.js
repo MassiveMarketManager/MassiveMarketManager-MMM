@@ -31,6 +31,8 @@ const ERROR_MESSAGES = {
   LINK_EXPIRED: "This link has expired. Sign up again with your email address to get a new one.",
   ALREADY_CONFIRMED: "This email address is already confirmed. You can sign in.",
   INVALID_LINK_OR_EMAIL: "This is not the email address this link was sent to.",
+  PASSWORD_COMPROMISED: "This password is easy to guess or has appeared in a data breach. Please choose another one.",
+  SERVER_BUSY: "The server is busy. Please wait a few seconds and try again.",
 }
 
 function messageForStatus(status) {
