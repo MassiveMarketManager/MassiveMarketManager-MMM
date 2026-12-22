@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -41,12 +42,13 @@ class AuthServiceTest {
   private final UserRepository users = mock(UserRepository.class);
   private final VerificationService verification = mock(VerificationService.class);
   private final AuthMailOutbox mails = mock(AuthMailOutbox.class);
+  private final TokenService tokenService = mock(TokenService.class);
   private final PasswordEncoder encoder = spy(new BCryptPasswordEncoder(4));
   private AuthService service;
 
   @BeforeEach
   void setUp() {
-    service = new AuthService(users, new UserMapperImpl(), encoder, mock(TokenService.class),
+    service = new AuthService(users, new UserMapperImpl(), encoder, tokenService,
         verification, mails, TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC));
     service.initDummyHash();
     when(verification.issueLink(any())).thenReturn(true);
@@ -156,6 +158,67 @@ class AuthServiceTest {
 
     assertThatThrownBy(() -> service.register(new SignUpRequestDto(EMAIL)))
         .isInstanceOf(DataIntegrityViolationException.class);
+  }
+
+  /** Only the hash that was checked may be replaced; saving the whole user could undo other changes. */
+  @Test
+  void anOldHashIsReplacedOnlyIfItIsStillTheCheckedOne() throws AuthException {
+    String checked = existing(AccountStatus.ACTIVE, "right password").getPasswordHash();
+    issuesTokens();
+    org.mockito.Mockito.doReturn(true).when(encoder).upgradeEncoding(checked);
+
+    service.signIn(new SignInRequestDto(EMAIL, "right password"));
+
+    verify(users).replacePasswordHash(eq(1L), eq(checked), org.mockito.ArgumentMatchers.argThat(
+        upgraded -> !upgraded.equals(checked) && encoder.matches("right password", upgraded)));
+    verify(users, never()).save(any());
+  }
+
+  /** The password was right: no free slot for the upgrade must not turn into a refusal. */
+  @Test
+  void signInSucceedsWhenThereIsNoSlotForTheUpgrade() throws AuthException {
+    String checked = existing(AccountStatus.ACTIVE, "right password").getPasswordHash();
+    issuesTokens();
+    org.mockito.Mockito.doReturn(true).when(encoder).upgradeEncoding(checked);
+    org.mockito.Mockito.doThrow(new PasswordHashingBusyException()).when(encoder).encode("right password");
+
+    assertThat(service.signIn(new SignInRequestDto(EMAIL, "right password")).accessToken()).isEqualTo("a");
+    verify(users, never()).replacePasswordHash(any(), any(), any());
+  }
+
+  /** At the limit every address is refused alike: unknown, pending, active, blocked. */
+  @Test
+  void atTheHashingLimitEveryAddressIsRefusedAlike() throws Exception {
+    var holds = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    var full = new BoundedPasswordEncoder(encoder, 1, 0, java.time.Duration.ZERO);
+    var limited = new AuthService(users, new UserMapperImpl(), full, tokenService, verification, mails,
+        TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC));
+    limited.initDummyHash();
+    org.mockito.Mockito.doAnswer(inv -> {
+      holds.countDown();
+      release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+      return "hash";
+    }).when(encoder).encode("occupies the slot");
+    var other = Thread.ofVirtual().start(() -> full.encode("occupies the slot"));
+    assertThat(holds.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    try {
+      assertThatThrownBy(() -> limited.signIn(new SignInRequestDto("nobody@example.com", "any password")))
+          .isInstanceOf(PasswordHashingBusyException.class);
+      for (AccountStatus status : AccountStatus.values()) {
+        existing(status, status == AccountStatus.PENDING ? null : "right password");
+        assertThatThrownBy(() -> limited.signIn(new SignInRequestDto(EMAIL, "right password")))
+            .as(status.name()).isInstanceOf(PasswordHashingBusyException.class);
+      }
+    } finally {
+      release.countDown();
+      other.join();
+    }
+  }
+
+  private void issuesTokens() {
+    when(tokenService.createAccessToken(any())).thenReturn(new TokenService.AccessToken("a", NOW));
+    when(tokenService.rotateRefreshToken(any())).thenReturn(new TokenService.RefreshTokenView("r", NOW));
   }
 
   @Test

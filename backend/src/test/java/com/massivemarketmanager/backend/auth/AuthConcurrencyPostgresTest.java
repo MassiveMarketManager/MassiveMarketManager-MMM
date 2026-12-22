@@ -44,7 +44,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({AuthService.class, VerificationService.class, AuthMailOutbox.class, AuthMailWorker.class,
+@Import({AuthService.class, VerificationService.class, PasswordBlocklist.class, AuthMailOutbox.class, AuthMailWorker.class,
     UserMapperImpl.class, PasswordConfig.class, TimeConfig.class})
 @ExtendWith(OutputCaptureExtension.class)
 class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
@@ -59,6 +59,7 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
   @Autowired PasswordEncoder encoder;
 
   @MockitoBean MailService mail;
+  @MockitoBean PwnedPasswords pwned; // no network in tests
   @MockitoBean TokenService tokenService;
 
   private static String address(String prefix) {
@@ -260,6 +261,26 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
     assertThat(outcomes).containsOnlyOnce("OK");
     String winner = "password number " + outcomes.indexOf("OK");
     assertThat(encoder.matches(winner, users.findByEmail(email).orElseThrow().getPasswordHash())).isTrue();
+  }
+
+  /** The limit of lookups holds for parallel requests, and a link that reached it frees its slot. */
+  @Test
+  void parallelRequestsCannotExceedThePasswordLookupsOfALink() throws Exception {
+    String email = address("lookups");
+    authService.register(new SignUpRequestDto(email));
+    String link = sentLinks(email, 1).get(0);
+    org.mockito.Mockito.when(pwned.contains(anyString())).thenReturn(true);
+
+    List<Callable<String>> attempts = new ArrayList<>();
+    for (int i = 0; i < 25; i++) {
+      attempts.add(verifying(link, email, "vier Birnen im Schnee"));
+    }
+    List<String> outcomes = atOnce(attempts);
+
+    verify(pwned, times(VerificationService.MAX_PASSWORD_LOOKUPS)).contains(anyString());
+    assertThat(outcomes).filteredOn("PASSWORD_COMPROMISED"::equals).hasSize(VerificationService.MAX_PASSWORD_LOOKUPS);
+    assertThat(outcomes).filteredOn("INVALID_LINK"::equals).hasSize(25 - VerificationService.MAX_PASSWORD_LOOKUPS);
+    assertThat(verificationService.countLive(users.findByEmail(email).orElseThrow(), Instant.now())).isZero();
   }
 
   /** Several outbox workers at once (e.g. two instances): every mail goes out exactly once. */

@@ -68,13 +68,14 @@ class EmailVerificationTokenRepositoryTest {
     token(alice, "a-expired", SIGN_UP, NOW, NOW.minusSeconds(1), false);
     live(alice, "a-exhausted").setFailedChecks(5); // too many wrong addresses: dead
     live(alice, "a-almost").setFailedChecks(4);
+    live(alice, "a-no-lookups-left").setPasswordLookups(10); // dead too
     token(alice, "a-reset", PASSWORD_RESET, NOW, NOW.plusSeconds(600), false);
     live(bob, "b-live");
     flushAndClear();
 
-    assertThat(underTest.countLive(alice, SIGN_UP, NOW, 5)).isEqualTo(3);
-    assertThat(underTest.countLive(alice, PASSWORD_RESET, NOW, 5)).isEqualTo(1);
-    assertThat(underTest.countLive(bob, SIGN_UP, NOW, 5)).isEqualTo(1);
+    assertThat(underTest.countLive(alice, SIGN_UP, NOW, 5, 10)).isEqualTo(3);
+    assertThat(underTest.countLive(alice, PASSWORD_RESET, NOW, 5, 10)).isEqualTo(1);
+    assertThat(underTest.countLive(bob, SIGN_UP, NOW, 5, 10)).isEqualTo(1);
   }
 
   @Test

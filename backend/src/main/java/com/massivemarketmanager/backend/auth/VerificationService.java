@@ -43,12 +43,20 @@ public class VerificationService {
   /** Wrong e-mail addresses entered with one link before it stops working. */
   static final int MAX_FAILED_CHECKS = 5;
 
+  /**
+   * Passwords per link that are looked up in the breach database. Passwords refused by the local
+   * list are not counted: they cause no outgoing request.
+   */
+  static final int MAX_PASSWORD_LOOKUPS = 10;
+
   /** Tokens are kept this long after creation (for "already confirmed"), then deleted. */
   static final Duration RETENTION = Duration.ofDays(1);
 
   private final EmailVerificationTokenRepository repo;
   private final UserRepository users;
   private final RefreshTokenRepository refreshTokens;
+  private final PasswordBlocklist blocklist;
+  private final PwnedPasswords pwnedPasswords;
   private final PasswordEncoder passwordEncoder;
   private final TransactionOperations transactions;
   private final AuthMailOutbox mails;
@@ -84,7 +92,7 @@ public class VerificationService {
 
   /** Live = usable: the same conditions as {@link #problemWith}, so a dead link holds no slot. */
   long countLive(User user, Instant now) {
-    return repo.countLive(user, TokenPurpose.SIGN_UP, now, MAX_FAILED_CHECKS);
+    return repo.countLive(user, TokenPurpose.SIGN_UP, now, MAX_FAILED_CHECKS, MAX_PASSWORD_LOOKUPS);
   }
 
   /**
@@ -106,6 +114,9 @@ public class VerificationService {
    *   <li>The e-mail address is compared in a short transaction under the user-row lock, so
    *       concurrent guesses are counted one by one and the limit of {@link #MAX_FAILED_CHECKS}
    *       wrong addresses holds. A leaked link alone (synced history, screenshot) is not enough.</li>
+   *   <li>A password that is known from breaches or easy to guess is refused; the link stays
+   *       usable. The local list decides first. The breach database is asked in addition, only for
+   *       the holder of a link and at most {@link #MAX_PASSWORD_LOOKUPS} times per link.</li>
    *   <li>The password is hashed outside any transaction.</li>
    *   <li>A transaction locks the user row and checks everything again, so two submissions or two
    *       links cannot both succeed. It sets the password, activates the account, voids the other
@@ -125,6 +136,9 @@ public class VerificationService {
       if (problem != null) {
         return problem;
       }
+      if (hasNoLookupsLeft(fresh)) {
+        return new AuthException("INVALID_LINK");
+      }
       if (!address.equals(user.getEmail())) {
         fresh.setFailedChecks(fresh.getFailedChecks() + 1); // committed: this method returns, not throws
         return new AuthException("INVALID_LINK_OR_EMAIL");
@@ -133,6 +147,22 @@ public class VerificationService {
     });
     if (addressProblem != null) {
       throw addressProblem;
+    }
+
+    if (blocklist.contains(rawPassword, address)) {
+      throw new AuthException("PASSWORD_COMPROMISED");
+    }
+    // Counted before asking, so parallel requests cannot exceed the limit. Under the user-row lock
+    // like every other change of the link: writing the entity elsewhere would restore an old count.
+    boolean mayAsk = Boolean.TRUE.equals(transactions.execute(s -> {
+      users.findByIdForUpdate(userId).orElseThrow();
+      return repo.reservePasswordLookup(tokenId, MAX_PASSWORD_LOOKUPS) == 1;
+    }));
+    if (!mayAsk) {
+      throw new AuthException("INVALID_LINK");
+    }
+    if (pwnedPasswords.contains(rawPassword)) {
+      throw new AuthException("PASSWORD_COMPROMISED");
     }
 
     String passwordHash = passwordEncoder.encode(rawPassword);
@@ -165,7 +195,15 @@ public class VerificationService {
     if (problem != null) {
       throw problem;
     }
+    if (hasNoLookupsLeft(t)) {
+      throw new AuthException("INVALID_LINK");
+    }
     return t;
+  }
+
+  /** Not part of {@link #problemWith}: the last lookup may still lead to a confirmed account. */
+  private static boolean hasNoLookupsLeft(EmailVerificationToken t) {
+    return t.getPasswordLookups() >= MAX_PASSWORD_LOOKUPS;
   }
 
   /** Why a sign-up link cannot be used now, or null. Codes only for the holder of the link. */

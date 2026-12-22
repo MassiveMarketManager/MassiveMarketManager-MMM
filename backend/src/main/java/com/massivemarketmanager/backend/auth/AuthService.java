@@ -38,7 +38,9 @@ public class AuthService {
   /**
    * Hash of a random value, made by the current encoder at startup, kept in memory only. Sign-in
    * checks unknown and pending addresses against it, so they take as long as a wrong password for
-   * an active account, with the same algorithm and cost even after the encoder changes.
+   * an active account. Holds only while all hashes have the same parameters: when those are
+   * raised, accounts still on the old ones answer at another speed until their next sign-in. Such
+   * a change needs a second dummy hash with the old parameters, checked for everyone.
    */
   private String dummyHash;
 
@@ -154,11 +156,25 @@ public class AuthService {
     if (user.getAccountStatus() == DELETED)     throw new AuthException("ACCOUNT_DELETED");
 
     if (passwordEncoder.upgradeEncoding(user.getPasswordHash())) {
-      user.setPasswordHash(passwordEncoder.encode(rawPassword));
-      userRepository.save(user);
+      upgradeHash(user, rawPassword);
     }
 
     return issueTokens(user);
+  }
+
+  /**
+   * The stored hash was made with older parameters: hash the password again (sign-in is the only
+   * moment it is known). Writes just this column, and only if the hash is still the one that was
+   * checked, so a password changed in the meantime is not overwritten.
+   */
+  private void upgradeHash(User user, String rawPassword) {
+    try {
+      String upgraded = passwordEncoder.encode(rawPassword);
+      transactions.executeWithoutResult(status ->
+          userRepository.replacePasswordHash(user.getId(), user.getPasswordHash(), upgraded));
+    } catch (PasswordHashingBusyException _) {
+      // The password was right: sign in now, upgrade next time.
+    }
   }
 
   /**
