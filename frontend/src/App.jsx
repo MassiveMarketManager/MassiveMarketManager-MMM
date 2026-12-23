@@ -1,8 +1,7 @@
 import { Routes, Route, Navigate } from "react-router-dom"
 import SigninForm from "@/components/auth/SigninForm.jsx"
-import SignUpForm from "@/components/auth/SignUpForm.jsx"
+import InvitationOnly from "@/components/auth/InvitationOnly.jsx"
 import Dashboard from "./pages/Dashboard.jsx"
-import CheckEmailForm from '@/components/auth/CheckEmailForm.jsx'
 import VerifyEmailForm from '@/components/auth/VerifyEmailForm.jsx'
 import DashboardOverview from "@/components/dashboard/overview/dashboard-overview.jsx"
 import DashboardBots from "@/components/dashboard/bots/dashboard-bots"
@@ -18,10 +17,9 @@ function App() {
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/auth" element={<Auth />} >
-          <Route index element={<Navigate to="sign-up" replace />} />
+          <Route index element={<Navigate to="sign-in" replace />} />
           <Route path="sign-in" element={<SigninForm />} />
-          <Route path="sign-up" element={<SignUpForm />} />
-          <Route path='check-email' element={<CheckEmailForm />} />
+          <Route path="sign-up" element={<InvitationOnly />} />
           <Route path='verify' element={<VerifyEmailForm />} />
         </Route>
         <Route

@@ -16,11 +16,14 @@ import { forgetVerificationToken, onVerificationToken, verificationToken } from 
 const LINK_PROBLEMS = new Set(["INVALID_LINK", "LINK_EXPIRED", "ALREADY_CONFIRMED"])
 
 // Same bounds as the backend's request validation.
-const MIN_PASSWORD = 8
-const MAX_PASSWORD = 72
+const MIN_PASSWORD = 15
+const MAX_PASSWORD = 128
+
+/** Counted like the backend: characters as the user sees them, not UTF-16 units. */
+const passwordLength = (password) => [...password.normalize("NFC")].length
 
 /**
- * Confirmation page of the sign-up link (#102, design D16): whoever holds the link from the
+ * Confirmation page of the invitation link (#102, design D16): whoever holds the link from the
  * mailbox enters the address it was sent to and chooses the account's password. The token was
  * taken from the URL fragment before the app started (verificationLink.js).
  *
@@ -41,6 +44,7 @@ export default function VerifyEmailForm() {
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [emailError, setEmailError] = useState(null)
+  const [passwordError, setPasswordError] = useState(null)
 
   // A link opened in this tab: start over with it. Also for the same link again (clicked twice):
   // the token does not change then, so the check is re-run explicitly through checkRun.
@@ -49,6 +53,7 @@ export default function VerifyEmailForm() {
     setProblem(next ? null : "MISSING")
     setState(next ? "checking" : "problem")
     setEmailError(null)
+    setPasswordError(null)
     setPassword1("")
     setPassword2("")
     setCheckRun((n) => n + 1)
@@ -78,8 +83,9 @@ export default function VerifyEmailForm() {
     setCheckRun((n) => n + 1)
   }
 
-  const tooShort = password1.length > 0 && password1.length < MIN_PASSWORD
-  const tooLong = password1.length > MAX_PASSWORD
+  const length = passwordLength(password1)
+  const tooShort = length > 0 && length < MIN_PASSWORD
+  const tooLong = length > MAX_PASSWORD
   const mismatch = password2.length > 0 && password1 !== password2
   const canSubmit = email.trim() && password1 && password2 && !tooShort && !tooLong && !mismatch && !submitting
 
@@ -88,6 +94,7 @@ export default function VerifyEmailForm() {
     if (!canSubmit) return
     setSubmitting(true)
     setEmailError(null)
+    setPasswordError(null)
     try {
       await apiClient.post("/api/auth/verify",
         { token, email: email.trim(), password: password1 }, { auth: false })
@@ -98,6 +105,8 @@ export default function VerifyEmailForm() {
     } catch (err) {
       if (err.code === "INVALID_LINK_OR_EMAIL") {
         setEmailError(err.message) // stays on the form; the link stops working after a few tries
+      } else if (err.code === "PASSWORD_COMPROMISED") {
+        setPasswordError(err.message) // stays on the form; the link still works
       } else if (LINK_PROBLEMS.has(err.code)) {
         setProblem(err.code)
         setState("problem")
@@ -168,8 +177,8 @@ export default function VerifyEmailForm() {
                       autoComplete="new-password"
                       required
                       value={password1}
-                      onChange={(e) => setPassword1(e.target.value)}
-                      className={cn("pr-10", (tooShort || tooLong) && "border-red-500")}
+                      onChange={(e) => { setPassword1(e.target.value); setPasswordError(null) }}
+                      className={cn("pr-10", (tooShort || tooLong || passwordError) && "border-red-500")}
                     />
                     <button
                       type="button"
@@ -181,8 +190,9 @@ export default function VerifyEmailForm() {
                     </button>
                   </div>
                   <p className={cn("text-sm", tooShort || tooLong ? "text-red-500" : "text-muted-foreground")}>
-                    {MIN_PASSWORD} to {MAX_PASSWORD} characters.
+                    {MIN_PASSWORD} to {MAX_PASSWORD} characters. A few unrelated words work well.
                   </p>
+                  {passwordError && <p className="text-sm text-red-500">{passwordError}</p>}
                 </div>
 
                 <div className="grid gap-3">
@@ -252,20 +262,19 @@ export default function VerifyEmailForm() {
 const PROBLEMS = {
   MISSING: {
     title: "Open the link from your email",
-    text: "This page needs the link from the confirmation email. If you reloaded the page, open the link from the email again.",
+    text: "This page needs the link from the invitation email. If you reloaded the page, open the link from the email again.",
   },
   ALREADY_CONFIRMED: {
     title: "Already confirmed",
     text: "This email address is already confirmed. You can sign in.",
-    signIn: true,
   },
   LINK_EXPIRED: {
     title: "This link has expired",
-    text: "Sign up again with your email address to get a new link.",
+    text: "Ask the person who invited you for a new invitation.",
   },
   INVALID_LINK: {
     title: "This link cannot be used",
-    text: "Sign up again with your email address to get a new link.",
+    text: "Ask the person who invited you for a new invitation.",
   },
 }
 
@@ -281,15 +290,9 @@ function Problem({ code, navigate }) {
         <CardDescription className="text-md">{p.text}</CardDescription>
       </CardHeader>
       <CardFooter className="flex justify-center pt-10">
-        {p.signIn ? (
-          <Button onClick={() => navigate("/auth/sign-in")} variant="outline" className="text-green-600">
-            Go to Sign In
-          </Button>
-        ) : (
-          <Button onClick={() => navigate("/auth/sign-up")} variant="outline" className="text-green-600">
-            Sign up again
-          </Button>
-        )}
+        <Button onClick={() => navigate("/auth/sign-in")} variant="outline" className="text-green-600">
+          Go to Sign In
+        </Button>
       </CardFooter>
     </>
   )

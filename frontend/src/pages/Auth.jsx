@@ -1,4 +1,3 @@
-//import { SignUpForm } from "../components/signup/SignUpForm"
 import { Outlet  } from "react-router-dom"
 import { ThemeToggle } from "../components/theme-toggle"
 
