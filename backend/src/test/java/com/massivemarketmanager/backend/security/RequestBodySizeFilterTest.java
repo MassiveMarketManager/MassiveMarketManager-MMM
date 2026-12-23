@@ -11,15 +11,24 @@ import java.io.IOException;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 @Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class RequestBodySizeFilterTest {
 
+  private static MockHttpServletRequest json() {
+    var request = new MockHttpServletRequest("POST", "/any");
+    request.setContentType("application/json;charset=UTF-8");
+    return request;
+  }
+
   /** A body that never ends: one byte, then a pause, and so on. */
   private static HttpServletRequest dripping(long pauseMillis) {
-    return new HttpServletRequestWrapper(new MockHttpServletRequest("POST", "/any")) {
+    return new HttpServletRequestWrapper(json()) {
       @Override
       public ServletInputStream getInputStream() {
         return new ServletInputStream() {
@@ -79,9 +88,49 @@ class RequestBodySizeFilterTest {
 
   @Test
   void anOrdinaryBodyPasses() throws Exception {
-    var request = new MockHttpServletRequest("POST", "/any");
+    var request = json();
     request.setContent("{}".getBytes());
     new RequestBodySizeFilter().doFilter(request, new MockHttpServletResponse(),
         (wrapped, response) -> assertThat(wrapped.getInputStream().readAllBytes()).hasSize(2));
+  }
+
+  /** Tomcat and Spring read these without our bounds, some of them before any limit per client. */
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = {"application/x-www-form-urlencoded", "multipart/form-data; boundary=b", "multipart/form-data",
+      "multipart/mixed", "text/plain", "application/jsonp", "nonsense", ""})
+  void bodiesOfOtherTypesAreRefusedUnread(String type) throws Exception {
+    for (boolean chunked : new boolean[] {false, true}) {
+      var request = new MockHttpServletRequest("POST", "/any") {
+        @Override
+        public ServletInputStream getInputStream() {
+          throw new AssertionError("read");
+        }
+
+        @Override
+        public long getContentLengthLong() {
+          return chunked ? -1 : 100;
+        }
+      };
+      if (chunked) {
+        request.addHeader("Transfer-Encoding", "chunked");
+      }
+      request.setContentType(type);
+      var response = new MockHttpServletResponse();
+
+      new RequestBodySizeFilter().doFilter(request, response, (_, _) -> {
+        throw new AssertionError("passed on");
+      });
+
+      assertThat(response.getStatus()).isEqualTo(415);
+    }
+  }
+
+  @Test
+  void requestsWithoutABodyNeedNoType() throws Exception {
+    var passed = new java.util.concurrent.atomic.AtomicBoolean();
+    new RequestBodySizeFilter().doFilter(new MockHttpServletRequest("GET", "/any"), new MockHttpServletResponse(),
+        (_, _) -> passed.set(true));
+    assertThat(passed).isTrue();
   }
 }

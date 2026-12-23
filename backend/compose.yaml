@@ -3,8 +3,16 @@
 #
 # Every credential comes from .env (see env.example)
 
+# Docker keeps logs without any limit by default: whoever can make a service log could fill the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   postgres:
+    logging: *logging
     image: postgres:16.16-alpine3.25@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     container_name: mmm_postgres
     restart: unless-stopped
@@ -54,6 +62,7 @@ services:
   # Applies the Flyway migrations as the schema owner, then exits; the application starts only after
   # it has succeeded and never gets the owner credentials. Its only network is internal: no internet.
   migrate:
+    logging: *logging
     build:
       context: .
       target: migrate
@@ -84,6 +93,7 @@ services:
   # No restart policy for vault-dev and app-dev: dev-mode Vault keeps its data in memory, so after a
   # restart it is empty and vault-seed does not run again. Start the dev stack again with `up` instead.
   vault-dev:
+    logging: *logging
     image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     container_name: mmm_vault_dev
     profiles: ["dev"]
@@ -117,6 +127,7 @@ services:
     networks: [ vault_net ]
 
   vault-seed:
+    logging: *logging
     image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     container_name: mmm_vault_seed
     profiles: [ "dev" ]
@@ -147,6 +158,7 @@ services:
 
   # Catches all mail of the dev backend; nothing is relayed outside. Web UI: http://127.0.0.1:8025
   mailpit:
+    logging: *logging
     image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
     container_name: mmm_mailpit
     profiles: ["dev"]
@@ -165,6 +177,7 @@ services:
     networks: [ "backend_mmm_net" ]
 
   app-dev:
+    logging: *logging
     build:
       context: .
       target: runtime
@@ -188,6 +201,13 @@ services:
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       SERVER_PORT: 9000
+      # Every connection through the published port arrives from the gateway of backend_mmm_net (see
+      # there). Only this address may say who the client is (X-Forwarded-For).
+      APP_TRUSTED_PROXY: 10.231.7.1/32
+      # Dev only: 20 sign-ups a day (the real mail quota) would get in the way.
+      APP_LIMITS_ALL_SIGN_UPS_BURST: 1000
+      APP_LIMITS_ALL_SIGN_UPS_REFILL: 1000
+      APP_LIMITS_ALL_SIGN_UPS_PER: 1d
       TZ: ${TZ:-UTC}
       # Spring Cloud Vault
       SPRING_CONFIG_IMPORT: "vault://"
@@ -221,6 +241,7 @@ services:
 
   # -------- PROD --------
   vault:
+    logging: *logging
     image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     container_name: mmm_vault
     profiles: ["prod"]
@@ -258,6 +279,7 @@ services:
     networks: [ vault_net ]
 
   app:
+    logging: *logging
     build:
       context: .
       target: runtime
@@ -280,6 +302,9 @@ services:
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       SERVER_PORT: 9000
+      # Every connection through the published port arrives from the gateway of backend_mmm_net (see
+      # there). Only this address may say who the client is (X-Forwarded-For).
+      APP_TRUSTED_PROXY: 10.231.7.1/32
       TZ: ${TZ:-UTC}
       SPRING_CONFIG_IMPORT: "vault://"
       SPRING_CLOUD_VAULT_URI: http://vault:8200
@@ -306,6 +331,12 @@ networks:
   backend_mmm_net:
     name: backend_mmm_net
     driver: bridge
+    # Fixed: the backend trusts exactly this gateway (APP_TRUSTED_PROXY). With an address chosen by
+    # Docker it could silently change, and all clients would share one set of limits.
+    ipam:
+      config:
+        - subnet: 10.231.7.0/24
+          gateway: 10.231.7.1
   # PostgreSQL and the migrate service only; internal: no route to the internet
   db_migrate:
     name: mmm_db_migrate

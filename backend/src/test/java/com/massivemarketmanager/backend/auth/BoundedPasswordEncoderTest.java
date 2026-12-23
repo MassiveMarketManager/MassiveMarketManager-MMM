@@ -232,6 +232,18 @@ class BoundedPasswordEncoderTest {
     assertThat(slow.most).hasValue(1);
   }
 
+  /** While shutting down: refused at once each time, not after waiting for a slot that was lost. */
+  @Test
+  void aHashThatCannotStartGivesItsSlotBack() {
+    var encoder = new BoundedPasswordEncoder(new SlowEncoder(), 1, 5, Duration.ofSeconds(10));
+    encoder.close();
+    long started = System.nanoTime();
+    for (int i = 0; i < 3; i++) {
+      assertThatThrownBy(() -> encoder.encode("pw")).isInstanceOf(PasswordHashingBusyException.class);
+    }
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
+  }
+
   @Test
   void aFailingHashGivesItsSlotBack() {
     var failing = new PasswordEncoder() {

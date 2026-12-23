@@ -10,7 +10,7 @@ import org.slf4j.Logger;
  * once per interval, with the number of occurrences since the last line. Keeps the signal for
  * monitoring without letting anyone flood the log.
  */
-final class ThrottledWarning {
+public final class ThrottledWarning {
 
   private final Logger log;
   private final String message;
@@ -26,12 +26,12 @@ final class ThrottledWarning {
     this.clock = clock;
   }
 
-  ThrottledWarning(Logger log, String message) {
+  public ThrottledWarning(Logger log, String message) {
     this(log, message, Duration.ofMinutes(1), Clock.systemUTC());
   }
 
   /** {@code detail} must not contain personal data or secrets. */
-  synchronized void occurred(String detail) {
+  public synchronized void occurred(String detail) {
     Instant now = clock.instant();
     if (lastLogged != null && now.isBefore(lastLogged.plus(interval))) {
       suppressed++;

@@ -15,6 +15,10 @@ import static org.mockito.Mockito.when;
 import com.massivemarketmanager.backend.PostgresTestDatabase;
 import com.massivemarketmanager.backend.config.PasswordConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
+import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.LimitConfig;
+import com.massivemarketmanager.backend.limits.Limiter;
+import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
@@ -30,6 +34,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.mail.MailSendException;
 import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,7 +50,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({AuthService.class, VerificationService.class, PasswordBlocklist.class, AuthMailOutbox.class, AuthMailWorker.class,
-    UserMapperImpl.class, PasswordConfig.class, TimeConfig.class})
+    UserMapperImpl.class, PasswordConfig.class, TimeConfig.class, LimitConfig.class, Limiter.class, SignInGuard.class,
+    KnownDevices.class})
+@TestPropertySource(properties = "security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==")
 class SignUpTransactionTest extends PostgresTestDatabase {
 
   @Autowired AuthService authService;
@@ -302,7 +309,7 @@ class SignUpTransactionTest extends PostgresTestDatabase {
     when(tokenService.createAccessToken(any())).thenReturn(new TokenService.AccessToken("a", Instant.now()));
     when(tokenService.rotateRefreshToken(any())).thenReturn(new TokenService.RefreshTokenView("r", Instant.now()));
 
-    authService.signIn(new SignInRequestDto(email, password));
+    authService.signIn(new SignInRequestDto(email, password), "203.0.113.7", null);
 
     String upgraded = users.findById(id).orElseThrow().getPasswordHash();
     assertThat(upgraded).startsWith("$argon2id$v=19$m=19456,t=2,p=1$");

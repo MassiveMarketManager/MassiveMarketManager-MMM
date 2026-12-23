@@ -7,6 +7,7 @@ import jakarta.security.auth.message.AuthException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -123,8 +124,10 @@ public class VerificationService {
    *       links cannot both succeed. It sets the password, activates the account, voids the other
    *       links, revokes any refresh tokens and queues the "account activated" mail.</li>
    * </ol>
+   *
+   * @return the account that is active now
    */
-  public void verify(String token, String email, String rawPassword) throws AuthException {
+  public User verify(String token, String email, String rawPassword) throws AuthException {
     var t = usableToken(token);
     Long tokenId = t.getId();
     Long userId = t.getUser().getId();
@@ -169,8 +172,10 @@ public class VerificationService {
       throw new AuthException("PASSWORD_COMPROMISED");
     }
 
+    var confirmed = new AtomicReference<User>();
     AuthException failure = transactions.execute(status -> {
       var user = users.findByIdForUpdate(userId).orElseThrow();
+      confirmed.set(user);
       var fresh = repo.findById(tokenId).orElse(null);
       AuthException problem = problemWith(fresh, user, clock.instant());
       if (problem != null) {
@@ -189,6 +194,7 @@ public class VerificationService {
     if (failure != null) {
       throw failure;
     }
+    return confirmed.get();
   }
 
   private EmailVerificationToken usableToken(String token) throws AuthException {

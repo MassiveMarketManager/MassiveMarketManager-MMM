@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.massivemarketmanager.backend.exception.GlobalExceptionHandler;
 import jakarta.servlet.Filter;
+import jakarta.servlet.MultipartConfigElement;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -21,15 +22,19 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
 import org.springframework.boot.autoconfigure.task.TaskExecutionAutoConfiguration;
 import org.springframework.boot.http.converter.autoconfigure.HttpMessageConvertersAutoConfiguration;
+import org.springframework.boot.servlet.autoconfigure.MultipartAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.tomcat.TomcatWebServer;
 import org.springframework.boot.tomcat.autoconfigure.servlet.TomcatServletWebServerAutoConfiguration;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.boot.webmvc.autoconfigure.DispatcherServletAutoConfiguration;
 import org.springframework.boot.webmvc.autoconfigure.WebMvcAutoConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -57,7 +62,8 @@ class UnfinishedRequestsTest {
   @Configuration
   @ImportAutoConfiguration({PropertyPlaceholderAutoConfiguration.class, TaskExecutionAutoConfiguration.class,
       TomcatServletWebServerAutoConfiguration.class, DispatcherServletAutoConfiguration.class,
-      WebMvcAutoConfiguration.class, HttpMessageConvertersAutoConfiguration.class})
+      WebMvcAutoConfiguration.class, HttpMessageConvertersAutoConfiguration.class,
+      MultipartAutoConfiguration.class})
   @Import({RequestBodySizeFilter.class, GlobalExceptionHandler.class})
   static class App {
     @RestController
@@ -92,7 +98,7 @@ class UnfinishedRequestsTest {
   private Socket unfinishedRequest(String path) throws IOException {
     var socket = new Socket(InetAddress.getLoopbackAddress(), port);
     sockets.add(socket);
-    socket.getOutputStream().write(("POST " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n"
+    socket.getOutputStream().write(("POST " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
         + "Content-Length: 200\r\n\r\nonly the beginning").getBytes(StandardCharsets.US_ASCII));
     socket.getOutputStream().flush();
     return socket;
@@ -139,5 +145,13 @@ class UnfinishedRequestsTest {
 
     assertThat(answer).startsWith("HTTP/1.1 401");
     assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
+  }
+
+  /** With virtual threads this is what keeps the number of open requests, and so the heap, bounded. */
+  @Test
+  void theNumberOfConnectionsFitsTheHeap(@Autowired ServletWebServerApplicationContext context) {
+    var tomcat = ((TomcatWebServer) context.getWebServer()).getTomcat();
+    assertThat(tomcat.getConnector().getProperty("maxConnections")).hasToString("1500");
+    assertThat(context.getBeansOfType(MultipartConfigElement.class)).as("uploads").isEmpty();
   }
 }
