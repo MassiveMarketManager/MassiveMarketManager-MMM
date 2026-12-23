@@ -6,6 +6,7 @@ import com.massivemarketmanager.backend.limits.KnownDevices;
 import com.massivemarketmanager.backend.limits.Limit;
 import com.massivemarketmanager.backend.limits.Limited;
 import com.massivemarketmanager.backend.limits.Limiter;
+import com.massivemarketmanager.backend.limits.RequestLimitFilter;
 import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.UserResponseDto;
 import jakarta.security.auth.message.AuthException;
@@ -18,7 +19,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -32,6 +32,7 @@ public class AuthController {
   private final VerificationService verificationService;
   private final CurrentUserService currentUserService;
   private final Limiter limiter;
+  private final KnownDevices knownDevices;
 
   /**
    * Shortest time a sign-up takes to answer (application.properties). A new address costs a few
@@ -91,8 +92,10 @@ public class AuthController {
   @PostMapping("/verify")
   @Limited(Limit.VERIFY)
   public ResponseEntity<Void> verify(@Valid @RequestBody VerifyRequest request) throws AuthException {
-    verificationService.verify(request.token(), request.email(), request.password());
-    return ResponseEntity.noContent().build();
+    var user = verificationService.verify(request.token(), request.email(), request.password());
+    // The browser that confirmed the address is known from the start: nobody can use up the
+    // attempts of its first sign-in either.
+    return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, knownDevices.cookie(user).toString()).build();
   }
 
   /** 204 when the link can be used, otherwise the reason (expired, already confirmed, invalid). */
@@ -107,14 +110,11 @@ public class AuthController {
   @PostMapping("/sign-in")
   @Limited(Limit.SIGN_IN)
   public ResponseEntity<AuthResponseDto> signIn(@Valid @RequestBody SignInRequestDto request, HttpServletRequest http,
-      @CookieValue(name = KnownDevices.COOKIE, required = false) String device) throws AuthException {
+      @RequestAttribute(name = RequestLimitFilter.DEVICE, required = false) KnownDevices.Device device) throws AuthException {
     var result = authService.signIn(request, ClientAddress.of(http), device);
-    // Sent back only to this endpoint and unreadable for scripts.
-    var cookie = ResponseCookie.from(KnownDevices.COOKIE, result.device())
-        .httpOnly(true).secure(true).sameSite("Strict").path("/api/auth/sign-in").maxAge(KnownDevices.LIFETIME).build();
     return ResponseEntity.ok()
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
-        .header(HttpHeaders.SET_COOKIE, cookie.toString())
+        .header(HttpHeaders.SET_COOKIE, result.device().toString())
         .body(result.tokens());
   }
 

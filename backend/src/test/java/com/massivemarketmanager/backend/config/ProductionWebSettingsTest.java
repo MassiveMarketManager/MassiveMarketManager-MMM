@@ -39,7 +39,7 @@ import org.springframework.test.web.servlet.MockMvc;
  * token. Guards against settings that silently stop working, e.g. renamed property keys.
  */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, com.massivemarketmanager.backend.limits.Limiter.class, TimeConfig.class})
+@Import({SecurityConfig.class, com.massivemarketmanager.backend.limits.Limiter.class, com.massivemarketmanager.backend.limits.KnownDevices.class, TimeConfig.class})
 // Spring Security and springdoc are not part of the @WebMvcTest slice in Spring Boot 4.
 @ImportAutoConfiguration({
     SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
@@ -48,7 +48,7 @@ import org.springframework.test.web.servlet.MockMvc;
     SwaggerConfig.class, SwaggerUiConfigProperties.class, SwaggerUiOAuthProperties.class})
 @TestPropertySource(
     locations = "file:src/main/resources/application.properties",
-    properties = {"spring.config.import=", "spring.cloud.vault.enabled=false"})
+    properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", "spring.config.import=", "spring.cloud.vault.enabled=false"})
 class ProductionWebSettingsTest {
 
   @Autowired

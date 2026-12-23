@@ -13,10 +13,14 @@ public final class ClientAddress {
 
   /**
    * No public address: the proxy did not report one (or something unreadable). All of these share
-   * one set of limits, ten times as high: a mistake in the proxy must neither switch the limits off
-   * nor stop everybody at once.
+   * one set of limits, ten times as high: a proxy that forgets the address must neither switch the
+   * limits off nor stop everybody at once. A proxy that passes on what the client wrote cannot be
+   * noticed here; that has to be tested from outside.
    */
   public static final String UNKNOWN = "unknown";
+
+  private static final String CLIENT_V6 = "v6/64:";
+  private static final String NETWORK_V6 = "v6/48:";
 
   private ClientAddress() {
   }
@@ -38,7 +42,20 @@ public final class ClientAddress {
       return UNKNOWN;
     }
     // One IPv6 customer gets at least a /64: all its addresses count as one client.
-    return parsed instanceof Inet6Address ? HexFormat.of().formatHex(bytes, 0, 8) : parsed.getHostAddress();
+    return parsed instanceof Inet6Address ? CLIENT_V6 + HexFormat.of().formatHex(bytes, 0, 8) : parsed.getHostAddress();
+  }
+
+  /**
+   * The /48 an IPv6 client belongs to, else null. One customer can have a whole /48, that is 65,536
+   * clients, so the network has limits of its own.
+   */
+  static String networkOf(String client) {
+    return client.startsWith(CLIENT_V6) ? NETWORK_V6 + client.substring(CLIENT_V6.length(), CLIENT_V6.length() + 12) : null;
+  }
+
+  /** How many times the ordinary limits apply. */
+  static int factorOf(String key) {
+    return key.equals(UNKNOWN) ? 10 : key.startsWith(NETWORK_V6) ? 4 : 1;
   }
 
   /** 100.64.0.0/10: used inside provider networks. */

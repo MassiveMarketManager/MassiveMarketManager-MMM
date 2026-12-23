@@ -11,6 +11,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
@@ -136,8 +137,8 @@ public class AuthService {
     }
   }
 
-  /** @param device new value of the {@link KnownDevices} cookie */
-  public record SignIn(AuthResponseDto tokens, String device) {
+  /** @param device the new {@link KnownDevices} cookie */
+  public record SignIn(AuthResponseDto tokens, ResponseCookie device) {
     @Override
     public String toString() {
       return "SignIn[<redacted>]";
@@ -146,9 +147,9 @@ public class AuthService {
 
   /**
    * @param client see {@link ClientAddress}
-   * @param device value of the {@link KnownDevices} cookie, may be null
+   * @param device genuine {@link KnownDevices} cookie whose limit has paid for this request, or null
    */
-  public SignIn signIn(@Valid SignInRequestDto request, String client, String device) throws AuthException {
+  public SignIn signIn(@Valid SignInRequestDto request, String client, KnownDevices.Device device) throws AuthException {
     final String email = EmailAddresses.normalize(request.email());
     final String rawPassword = request.password() == null ? "" : request.password();
 
@@ -156,9 +157,18 @@ public class AuthService {
     // password yet) are checked against the in-memory dummy hash, so they cost the same as a wrong
     // password and answer the same. Blocked and deleted accounts may say so after the right
     // password: only their owner knows it.
+    //
+    // The attempt is counted first, before the database is asked: a refusal is not hidden behind the
+    // time of a hash, so it must not take longer for addresses that exist. Only a device that signed
+    // in with this very address before goes the other way round.
+    boolean ownDevice = knownDevices.isFor(device, email);
+    var attempt = ownDevice ? null : signInGuard.start(client, email, device == null);
     var userOpt = userRepository.findByEmail(email);
-    Long knownTo = userOpt.filter(u -> knownDevices.isKnown(device, u)).map(User::getId).orElse(null);
-    var attempt = signInGuard.start(client, email, knownTo); // counted before the password is checked
+    if (ownDevice) {
+      attempt = userOpt.filter(u -> knownDevices.isCurrent(device, u)).isPresent()
+          ? signInGuard.startKnown(device.accountId())
+          : signInGuard.start(client, email, false); // the password has changed since
+    }
     String hashToCheck = userOpt
         .filter(u -> u.getAccountStatus() != PENDING && u.getPasswordHash() != null)
         .map(User::getPasswordHash)
@@ -185,7 +195,7 @@ public class AuthService {
       upgradeHash(user, rawPassword);
     }
 
-    return new SignIn(issueTokens(user), knownDevices.issue(user));
+    return new SignIn(issueTokens(user), knownDevices.cookie(user));
   }
 
   /**

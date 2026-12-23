@@ -2,16 +2,19 @@ package com.massivemarketmanager.backend.limits;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.RemovalCause;
+import com.massivemarketmanager.backend.auth.ThrottledWarning;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
-import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -24,13 +27,14 @@ import org.springframework.stereotype.Component;
  *   <li>Client and address together: some free attempts, then growing pauses, up to a day.</li>
  *   <li>Client over all addresses: a budget of wrong passwords. Checked second, so a forgotten script
  *       with one wrong password cannot use up the budget of a whole office.</li>
- *   <li>A device that signed in to the account before is exempt from both and has a limit of its own.
- *       Otherwise a neighbour behind the same address could lock the owner out (no lockout by others,
- *       decision D10).</li>
+ *   <li>A device that signed in to the account before is exempt from both, and from the limits of its
+ *       network address (RequestLimitFilter); it has a limit of its own. Otherwise a neighbour
+ *       behind the same address could lock the owner out (no lockout by others, decision D10).</li>
  * </ul>
  * Unknown addresses are counted exactly like known ones. No address is stored: the keys are HMACs
  * with a random key that exists only in memory.
  */
+@Slf4j
 @Component
 public class SignInGuard {
 
@@ -39,19 +43,30 @@ public class SignInGuard {
 
   private final Limiter limiter;
   private final LimitProps props;
-  private final Clock clock;
+  private final LongSupplier nanoTime;
   private final Cache<String, State> pairs;
   private final SecretKeySpec key;
 
-  /** @param next earliest time of the next attempt, null if there is no pause */
-  private record State(int attempts, Instant next, Instant last) {
+  private final ThrottledWarning paused = new ThrottledWarning(log, "Sign-in paused after repeated wrong passwords");
+
+  /**
+   * @param last  time of the last attempt (System.nanoTime)
+   * @param pause how long after it the next one is allowed, 0 = at once
+   */
+  private record State(int attempts, long last, long pause) {
   }
 
-  public SignInGuard(Limiter limiter, LimitProps props, Clock clock) {
+  @Autowired
+  public SignInGuard(Limiter limiter, LimitProps props) {
+    this(limiter, props, System::nanoTime);
+  }
+
+  SignInGuard(Limiter limiter, LimitProps props, LongSupplier nanoTime) {
     this.limiter = limiter;
     this.props = props;
-    this.clock = clock;
-    pairs = Caffeine.newBuilder().maximumSize(MAX_PAIRS).expireAfterAccess(props.forgetAfter()).build();
+    this.nanoTime = nanoTime;
+    pairs = Caffeine.newBuilder().maximumSize(MAX_PAIRS).expireAfterAccess(props.forgetAfter())
+        .evictionListener((String _, State _, RemovalCause cause) -> limiter.warnIfFull(cause, "pauses")).build();
     byte[] random = new byte[32];
     new SecureRandom().nextBytes(random);
     key = new SecretKeySpec(random, "HmacSHA256");
@@ -66,30 +81,44 @@ public class SignInGuard {
     void undo();
   }
 
+  /** An attempt from a device the account knows; RequestLimitFilter has already counted it. */
+  public Attempt startKnown(long accountId) {
+    return new Attempt() {
+      @Override
+      public void succeeded(Long id) {
+        // its own limit simply fills up again
+      }
+
+      @Override
+      public void undo() {
+        limiter.giveBackKnownDevice(accountId);
+      }
+    };
+  }
+
+  /** Clients and addresses remembered at the moment. */
+  long rememberedPairs() {
+    return pairs.estimatedSize();
+  }
+
   /**
-   * Counts an attempt or throws {@link TooManyAttemptsException}.
+   * Counts an attempt or throws {@link TooManyAttemptsException}. Needs no database.
    *
-   * @param knownTo id of the account if the device has proved that it signed in to it before, else null
+   * @param paidByClient whether the request used up one of the client's sign-ins ({@link Limit#SIGN_IN});
+   *     false if a device cookie paid for it
    */
-  public Attempt start(String client, String email, Long knownTo) {
-    if (knownTo != null) {
-      refuseAfter(limiter.tryTakeKnownDevice(knownTo));
-      return new Attempt() {
-        @Override
-        public void succeeded(Long accountId) {
-          // its own limit simply fills up again
-        }
-
-        @Override
-        public void undo() {
-          limiter.giveBackKnownDevice(knownTo);
-        }
-      };
-    }
-
+  public Attempt start(String client, String email, boolean paidByClient) {
     boolean unknownClient = client.equals(ClientAddress.UNKNOWN);
     String pair = pairKey(client, email);
-    refuseAfter(startPair(pair, unknownClient));
+    Duration pause = startPair(pair, unknownClient);
+    if (!pause.isZero()) {
+      // Costs nothing here, so it must not cost the others behind this address anything either: a
+      // forgotten script would otherwise use up the sign-ins of a whole office.
+      if (paidByClient) {
+        limiter.giveBack(client, Limit.SIGN_IN);
+      }
+      throw new TooManyAttemptsException(pause);
+    }
     if (!unknownClient) {
       Duration wait = limiter.tryTake(client, Limit.FAILED_SIGN_IN);
       if (!wait.isZero()) {
@@ -116,24 +145,22 @@ public class SignInGuard {
     };
   }
 
-  private static void refuseAfter(Duration wait) {
-    if (!wait.isZero()) {
-      throw new TooManyAttemptsException(wait);
-    }
-  }
-
   private Duration startPair(String pair, boolean unknownClient) {
-    Instant now = clock.instant();
+    long now = nanoTime.getAsLong();
     var wait = new AtomicReference<>(Duration.ZERO);
-    pairs.asMap().compute(pair, (_, old) -> {
-      State state = old == null || !old.last().plus(props.forgetAfter()).isAfter(now) ? new State(0, null, now) : old;
-      if (state.next() != null && state.next().isAfter(now)) {
-        wait.set(Duration.between(now, state.next()));
+    State after = pairs.asMap().compute(pair, (_, old) -> {
+      State state = old == null || now - old.last() >= props.forgetAfter().toNanos() ? new State(0, now, 0) : old;
+      long left = state.pause() - (now - state.last());
+      if (left > 0) {
+        wait.set(Duration.ofNanos(left));
         return state; // asking during a pause does not make it longer
       }
       int attempts = state.attempts() + 1;
-      return new State(attempts, attempts < props.freeAttempts() ? null : now.plus(pause(attempts, unknownClient)), now);
+      return new State(attempts, now, attempts < props.freeAttempts() ? 0 : pause(attempts, unknownClient).toNanos());
     });
+    if (wait.get().isZero() && after.pause() > 0) {
+      paused.occurred("for " + Duration.ofNanos(after.pause()).toMinutes() + " min");
+    }
     return wait.get();
   }
 
@@ -145,7 +172,7 @@ public class SignInGuard {
 
   private void undoPair(String pair) {
     pairs.asMap().computeIfPresent(pair, (_, state) ->
-        state.attempts() <= 1 ? null : new State(state.attempts() - 1, null, state.last()));
+        state.attempts() <= 1 ? null : new State(state.attempts() - 1, state.last(), 0));
   }
 
   private String pairKey(String client, String email) {

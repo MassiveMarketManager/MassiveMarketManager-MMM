@@ -51,7 +51,8 @@ class AuthServiceTest {
   private final PasswordEncoder encoder = spy(new BCryptPasswordEncoder(4));
   private static final String CLIENT = "203.0.113.7";
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-  private final SignInGuard guard = new SignInGuard(new Limiter(LimitProps.defaults(), clock), LimitProps.defaults(), clock);
+  private final Limiter limiter = spy(new Limiter(LimitProps.defaults()));
+  private final SignInGuard guard = new SignInGuard(limiter, LimitProps.defaults());
   private final KnownDevices devices = new KnownDevices("dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", clock);
   private AuthService service;
 
@@ -218,13 +219,48 @@ class AuthServiceTest {
   void theOwnersDeviceGetsInAlthoughOthersUsedUpTheAttempts() throws AuthException {
     var owner = existing(AccountStatus.ACTIVE, "right password");
     issuesTokens();
-    String cookie = service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null).device();
+    var cookie = devices.read(service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null).device().getValue());
     wrongPasswords(5);
 
     assertThat(service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, cookie).tokens()).isNotNull();
     owner.setPasswordHash(encoder.encode("a changed password")); // ends every known device
     assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "a changed password"), CLIENT, cookie))
         .isInstanceOf(TooManyAttemptsException.class);
+  }
+
+  /** A refusal must not take longer for addresses that exist: no hash hides the time of the query. */
+  @Test
+  void aRefusedSignInDoesNotAskTheDatabase() {
+    existing(AccountStatus.ACTIVE, "right password");
+    wrongPasswords(5);
+    org.mockito.Mockito.clearInvocations(users);
+
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null))
+        .isInstanceOf(TooManyAttemptsException.class);
+    assertThat(givenBack()).isEqualTo(1);
+    var strangersCookie = devices.read(devices.cookie(User.builder().id(66L).email("stranger@example.com").passwordHash("h").build()).getValue());
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, strangersCookie))
+        .isInstanceOf(TooManyAttemptsException.class);
+    org.mockito.Mockito.verifyNoInteractions(users);
+    assertThat(givenBack()).as("the cookie has paid, not the client").isEqualTo(1);
+  }
+
+  /** Its cookie has paid for the request, so the client must not get anything back during a pause. */
+  @Test
+  void aDeviceFromBeforeAPasswordChangeCountsLikeAStranger() {
+    var user = existing(AccountStatus.ACTIVE, "right password");
+    var old = devices.read(devices.cookie(User.builder().id(1L).email(EMAIL).passwordHash("old hash").build()).getValue());
+    assertThat(devices.isFor(old, user.getEmail())).isTrue();
+    wrongPasswords(5);
+
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, old))
+        .isInstanceOf(TooManyAttemptsException.class);
+    assertThat(givenBack()).isZero();
+  }
+
+  private long givenBack() {
+    return org.mockito.Mockito.mockingDetails(limiter).getInvocations().stream()
+        .filter(i -> i.getMethod().getName().equals("giveBack")).count();
   }
 
   @Test
@@ -262,9 +298,9 @@ class AuthServiceTest {
       return 1;
     });
 
-    String cookie = service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null).device();
+    var device = devices.read(service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null).device().getValue());
 
-    assertThat(devices.isKnown(cookie, User.builder().id(1L).passwordHash(stored.get()).build())).isTrue();
+    assertThat(devices.isCurrent(device, User.builder().id(1L).passwordHash(stored.get()).build())).isTrue();
   }
 
   /** At the limit every address is refused alike: unknown, pending, active, blocked. */

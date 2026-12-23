@@ -18,6 +18,8 @@ import com.massivemarketmanager.backend.config.SecurityConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
 import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.UserRepository;
+import com.massivemarketmanager.backend.user.User;
+import jakarta.servlet.http.Cookie;
 import java.net.URI;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,16 +29,20 @@ import org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration
 import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterAutoConfiguration;
 import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 /** Which request counts for which limit, and what a refused one gets. New counters for every test. */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, Limiter.class, TimeConfig.class})
+@Import({SecurityConfig.class, KnownDevices.class, TimeConfig.class})
+@TestPropertySource(properties = "security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==")
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
@@ -45,7 +51,19 @@ class LimitWebTest {
   private static final String SIGN_IN = "{\"email\":\"a@example.com\",\"password\":\"some password\"}";
   private static final String VERIFY = "{\"token\":\"t\",\"email\":\"a@example.com\",\"password\":\"vier Birnen im Schnee\"}";
 
+  /** Time stands still: on a slow machine the limits would fill up again during a test. */
+  @TestConfiguration
+  static class StoppedTime {
+    @Bean
+    Limiter limiter(LimitProps props) {
+      return new Limiter(props, () -> 0);
+    }
+  }
+
+  private static final User OWNER = User.builder().id(1L).email("a@example.com").passwordHash("hash").build();
+
   @Autowired MockMvc mvc;
+  @Autowired KnownDevices devices;
   @MockitoBean AuthService authService;
   @MockitoBean VerificationService verificationService;
   @MockitoBean TokenService tokenService;
@@ -55,12 +73,20 @@ class LimitWebTest {
   @BeforeEach
   void everybodySignsIn() throws Exception {
     when(authService.signIn(any(), any(), any())).thenReturn(
-        new AuthService.SignIn(new AuthResponseDto("a", "r", "Bearer", 900, null), "device-value"));
+        new AuthService.SignIn(new AuthResponseDto("a", "r", "Bearer", 900, null), devices.cookie(OWNER)));
+    when(verificationService.verify(any(), any(), any())).thenReturn(OWNER);
   }
 
   private MockHttpServletResponse send(String client, String path, String body) throws Exception {
+    return send(client, path, body, null);
+  }
+
+  private MockHttpServletResponse send(String client, String path, String body, String device) throws Exception {
     var result = mvc.perform(post(URI.create(path)).with(request -> {
       request.setRemoteAddr(client);
+      if (device != null) {
+        request.setCookies(new Cookie(KnownDevices.COOKIE, device));
+      }
       return request;
     }).contentType(MediaType.APPLICATION_JSON).content(body)).andReturn();
     if (result.getRequest().isAsyncStarted()) {
@@ -143,13 +169,39 @@ class LimitWebTest {
       })).andReturn().getResponse().getStatus();
       allowed += status == 429 ? 0 : 1;
     }
-    assertThat(allowed).isBetween(300, 312); // 20 a second come back meanwhile
+    assertThat(allowed).isEqualTo(300);
   }
 
+  /** D10 end to end: whatever a neighbour behind the same address sends, the owner's device gets in. */
   @Test
-  void theDeviceCookieIsOutOfReachForScriptsAndOtherSites() throws Exception {
-    String cookie = send("203.0.113.1", "/api/auth/sign-in", SIGN_IN).getHeader("Set-Cookie");
-    assertThat(cookie).startsWith("mmm_device=device-value;")
-        .contains("; HttpOnly").contains("; Secure").contains("; SameSite=Strict").contains("; Path=/api/auth/sign-in");
+  void aKnownDeviceGetsInWhenItsAddressHasNothingLeft() throws Exception {
+    String device = send("203.0.113.1", "/api/auth/sign-in", SIGN_IN).getCookie(KnownDevices.COOKIE).getValue();
+    for (int i = 0; i < 400; i++) {
+      send("203.0.113.1", "/api/auth/sign-in", "");
+    }
+    assertThat(send("203.0.113.1", "/api/auth/sign-in", SIGN_IN).getStatus()).isEqualTo(429);
+
+    for (int i = 0; i < 10; i++) {
+      assertThat(send("203.0.113.1", "/api/auth/sign-in", SIGN_IN, device).getStatus()).isEqualTo(200);
+    }
+    assertThat(send("203.0.113.1", "/api/auth/sign-in", SIGN_IN, device).getStatus()).isEqualTo(429); // its own limit
+  }
+
+  /** The cookie of an attacker's own account must not lift any other limit. */
+  @Test
+  void aDeviceCookieHelpsOnlyAtSignIn() throws Exception {
+    String device = devices.issue(OWNER);
+    int accepted = 0;
+    for (int i = 0; i < 9; i++) {
+      accepted += send("203.0.113.1", "/api/auth/sign-up", "{\"email\":\"a@example.com\"}", device).getStatus() == 202 ? 1 : 0;
+    }
+    assertThat(accepted).isEqualTo(5);
+  }
+
+  /** So the first sign-in after the confirmation is safe from neighbours as well. */
+  @Test
+  void confirmingTheAddressMakesTheDeviceKnown() throws Exception {
+    String device = send("203.0.113.1", "/api/auth/verify", VERIFY).getCookie(KnownDevices.COOKIE).getValue();
+    assertThat(devices.isFor(devices.read(device), "a@example.com")).isTrue();
   }
 }

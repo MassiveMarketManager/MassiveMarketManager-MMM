@@ -7,12 +7,12 @@ import com.massivemarketmanager.backend.auth.ThrottledWarning;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
 import io.github.bucket4j.TimeMeter;
-import java.time.Clock;
 import java.time.Duration;
 import java.util.EnumMap;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -27,7 +27,6 @@ public class Limiter {
   static final int MAX_ENTRIES = 20_000;
   /** Longer than any bucket takes to fill up again, so forgetting an idle entry changes nothing. */
   private static final Duration IDLE = Duration.ofHours(25);
-  private static final int UNKNOWN_FACTOR = 10;
 
   private final LimitProps props;
   private final TimeMeter time;
@@ -44,26 +43,29 @@ public class Limiter {
   private record Account(Bucket refunds, Bucket knownDevice) {
   }
 
-  public Limiter(LimitProps props, Clock clock) {
+  @Autowired
+  public Limiter(LimitProps props) {
+    this(props, System::nanoTime);
+  }
+
+  /** @param nanoTime must never go back: with the time of day, a corrected clock would freeze all limits */
+  Limiter(LimitProps props, LongSupplier nanoTime) {
     this.props = props;
     this.time = new TimeMeter() {
       @Override
       public long currentTimeNanos() {
-        return TimeUnit.MILLISECONDS.toNanos(clock.millis());
+        return nanoTime.getAsLong();
       }
 
       @Override
       public boolean isWallClockBased() {
-        return true;
+        return false;
       }
     };
     clients = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterAccess(IDLE)
-        .evictionListener((String client, Map<Limit, Bucket> buckets, RemovalCause cause) -> {
-          if (cause == RemovalCause.SIZE) {
-            full.occurred("more than " + MAX_ENTRIES);
-          }
-        }).build();
-    accounts = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterAccess(IDLE).build();
+        .evictionListener((String _, Map<Limit, Bucket> _, RemovalCause cause) -> warnIfFull(cause, "clients")).build();
+    accounts = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterAccess(IDLE)
+        .evictionListener((Long _, Account _, RemovalCause cause) -> warnIfFull(cause, "accounts")).build();
     signUps = bucket(props.allSignUps());
   }
 
@@ -80,16 +82,42 @@ public class Limiter {
     }
   }
 
+  /** Forgetting because of the size resets counters: somebody uses very many addresses. */
+  void warnIfFull(RemovalCause cause, String what) {
+    if (cause == RemovalCause.SIZE) {
+      full.occurred(what);
+    }
+  }
+
+  long rememberedAccounts() {
+    return accounts.estimatedSize();
+  }
+
   /** Counts one request and returns zero, or counts nothing and returns the time to wait. */
   Duration tryTake(String client, Limit limit) {
     if (client.equals(ClientAddress.UNKNOWN)) {
       unknown.occurred("ten times the limits for all of them together");
     }
-    return tryTake(bucketOf(client, limit), limit.name());
+    String network = ClientAddress.networkOf(client);
+    if (network != null) { // first, so one network cannot create any number of clients
+      Duration wait = tryTake(bucketOf(network, limit), limit.name());
+      if (!wait.isZero()) {
+        return wait;
+      }
+    }
+    Duration wait = tryTake(bucketOf(client, limit), limit.name());
+    if (network != null && !wait.isZero()) {
+      bucketOf(network, limit).addTokens(1);
+    }
+    return wait;
   }
 
   void giveBack(String client, Limit limit) {
     bucketOf(client, limit).addTokens(1); // never more than the burst
+    String network = ClientAddress.networkOf(client);
+    if (network != null) {
+      bucketOf(network, limit).addTokens(1);
+    }
   }
 
   /** Sign-in from a device the account knows. */
@@ -132,7 +160,7 @@ public class Limiter {
     synchronized (buckets) {
       return buckets.computeIfAbsent(limit, l -> {
         Rate rate = l.rate(props);
-        return bucket(client.equals(ClientAddress.UNKNOWN) ? rate.times(UNKNOWN_FACTOR) : rate);
+        return bucket(rate.times(ClientAddress.factorOf(client)));
       });
     }
   }

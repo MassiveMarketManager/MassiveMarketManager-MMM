@@ -13,7 +13,9 @@ import org.jspecify.annotations.NonNull;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -26,6 +28,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * <p>Applies to all paths on purpose: matching paths here would have to decode and normalise them
  * exactly like Spring MVC and Security do (a percent-encoded path once slipped past a prefix
  * check). An endpoint that needs larger bodies must be exempted explicitly, with its own limit.
+ *
+ * <p>Bodies of any other type than JSON are refused unread (415). Nothing here accepts them, and forms
+ * and multipart uploads do not pass through the bounds below: Tomcat and Spring read them by
+ * themselves, without a limit of time and before the limits per client.
  *
  * <p>Also bounds the time a body may take. Tomcat gives up on a client that sends nothing for
  * {@code server.tomcat.connection-timeout}; one that sends a byte now and then would get around it.
@@ -51,11 +57,24 @@ public class RequestBodySizeFilter extends OncePerRequestFilter {
   @Override
   protected void doFilterInternal(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response,
       @NonNull FilterChain chain) throws ServletException, IOException {
+    boolean hasBody = request.getContentLengthLong() > 0 || request.getHeader(HttpHeaders.TRANSFER_ENCODING) != null;
+    if (hasBody && !isJson(request.getContentType())) {
+      response.setStatus(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value());
+      return;
+    }
     if (request.getContentLengthLong() > MAX_BODY_BYTES) {
       response.sendError(HttpStatus.PAYLOAD_TOO_LARGE.value());
       return;
     }
     chain.doFilter(new LimitedBodyRequest(request, maxBodyTime), response);
+  }
+
+  private static boolean isJson(String contentType) {
+    if (contentType == null) {
+      return false;
+    }
+    int end = contentType.indexOf(';');
+    return (end < 0 ? contentType : contentType.substring(0, end)).strip().equalsIgnoreCase(MediaType.APPLICATION_JSON_VALUE);
   }
 
   private static final class LimitedBodyRequest extends HttpServletRequestWrapper {

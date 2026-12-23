@@ -1,7 +1,6 @@
 package com.massivemarketmanager.backend.limits;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -9,6 +8,9 @@ import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 class SignInGuardTest {
 
@@ -16,13 +18,13 @@ class SignInGuardTest {
   private static final String HOME = "198.51.100.9";
   private static final String OWNER = "owner@example.com";
   private final MutableClock clock = new MutableClock();
-  private final Limiter limiter = new Limiter(LimitProps.defaults(), clock);
-  private final SignInGuard guard = new SignInGuard(limiter, LimitProps.defaults(), clock);
+  private final Limiter limiter = new Limiter(LimitProps.defaults(), clock::nanos);
+  private final SignInGuard guard = new SignInGuard(limiter, LimitProps.defaults(), clock::nanos);
 
   /** Seconds to wait, 0 if the attempt was allowed (and then failed). */
   private long wrongPassword(String client, String email) {
     try {
-      guard.start(client, email, null);
+      guard.start(client, email, true);
       return 0;
     } catch (TooManyAttemptsException e) {
       return e.retryAfterSeconds();
@@ -112,7 +114,7 @@ class SignInGuardTest {
       for (int i = 0; i < 3; i++) {
         assertThat(wrongPassword(OFFICE, OWNER)).isZero();
       }
-      guard.start(OFFICE, OWNER, null).succeeded(1L);
+      guard.start(OFFICE, OWNER, true).succeeded(1L);
     }
     int left = 0;
     while (limiter.tryTake(OFFICE, Limit.FAILED_SIGN_IN).isZero()) {
@@ -127,7 +129,7 @@ class SignInGuardTest {
     int allowed = 0;
     for (int i = 0; i < 100; i++) {
       try {
-        guard.start(OFFICE, "attacker@example.com", null).succeeded(66L);
+        guard.start(OFFICE, "attacker@example.com", true).succeeded(66L);
         allowed++;
       } catch (TooManyAttemptsException _) {
         break;
@@ -140,7 +142,7 @@ class SignInGuardTest {
   @Test
   void aBusyServerCountsNothing() {
     for (int i = 0; i < 100; i++) {
-      guard.start(OFFICE, OWNER, null).undo();
+      guard.start(OFFICE, OWNER, true).undo();
     }
     for (int i = 0; i < 5; i++) {
       assertThat(wrongPassword(OFFICE, OWNER)).isZero();
@@ -150,18 +152,69 @@ class SignInGuardTest {
 
   /** D10: nobody else can lock the owner out, not even from the same network. */
   @Test
-  void aKnownDeviceIsNotAffectedByOthersButHasALimitOfItsOwn() {
+  void aKnownDeviceIsNotAffectedByWrongPasswordsOfOthers() {
     for (int i = 0; i < 100; i++) {
       wrongPassword(OFFICE, OWNER);
       wrongPassword(OFFICE, "user" + i + "@example.com");
     }
     assertThat(wrongPassword(OFFICE, OWNER)).isPositive();
 
-    for (int i = 0; i < 10; i++) {
-      guard.start(OFFICE, OWNER, 1L);
+    guard.startKnown(1L).succeeded(1L);
+  }
+
+  /** 503: the device has not used its attempt. */
+  @Test
+  void aBusyServerGivesTheAttemptOfAKnownDeviceBack() {
+    for (int i = 0; i < 100; i++) {
+      assertThat(limiter.tryTakeKnownDevice(1L)).isZero();
+      guard.startKnown(1L).undo();
     }
-    assertThatThrownBy(() -> guard.start(OFFICE, OWNER, 1L)).isInstanceOf(TooManyAttemptsException.class);
-    guard.start(OFFICE, "other@example.com", 2L); // per account
+  }
+
+  /** What is refused during a pause costs nothing, so the others in the office keep their sign-ins. */
+  @Test
+  void aForgottenScriptDoesNotUseUpTheSignInsOfItsOffice() {
+    for (int i = 0; i < 1000; i++) {
+      assertThat(limiter.tryTake(OFFICE, Limit.SIGN_IN)).isZero(); // counted before the guard is asked
+      wrongPassword(OFFICE, "forgotten-script@example.com");
+    }
+  }
+
+  /** Otherwise the cookie of an own account would give an attacker new sign-ins again and again. */
+  @Test
+  void nothingIsGivenBackThatTheClientHasNotPaid() {
+    while (limiter.tryTake(OFFICE, Limit.SIGN_IN).isZero()) {
+      // use them up
+    }
+    for (int i = 0; i < 50; i++) {
+      try {
+        guard.start(OFFICE, OWNER, false);
+      } catch (TooManyAttemptsException _) {
+        // paused
+      }
+    }
+    assertThat(limiter.tryTake(OFFICE, Limit.SIGN_IN)).isPositive();
+  }
+
+  @Test
+  @ExtendWith(OutputCaptureExtension.class)
+  void theNumberOfRememberedPairsIsBounded(CapturedOutput output) throws Exception {
+    for (int i = 0; i < SignInGuard.MAX_PAIRS * 2; i++) {
+      guard.start(ClientAddress.UNKNOWN, "user" + i + "@example.com", true); // has no budget that would end this
+    }
+    Thread.sleep(300);
+    assertThat(guard.rememberedPairs()).isLessThanOrEqualTo(SignInGuard.MAX_PAIRS + 100L);
+    assertThat(output.getAll()).contains("(pauses;");
+  }
+
+  /** Otherwise nobody would notice that somebody is guessing. Without the address. */
+  @Test
+  @ExtendWith(OutputCaptureExtension.class)
+  void thePauseIsLogged(CapturedOutput output) {
+    for (int i = 0; i < 6; i++) {
+      wrongPassword(OFFICE, OWNER);
+    }
+    assertThat(output.getAll()).containsOnlyOnce("Sign-in paused after repeated wrong passwords").doesNotContain(OWNER);
   }
 
   @Test

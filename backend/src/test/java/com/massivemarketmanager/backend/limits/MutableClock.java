@@ -15,6 +15,11 @@ class MutableClock extends Clock {
     now = now.plus(by);
   }
 
+  /** The same time as System.nanoTime would give it. */
+  long nanos() {
+    return java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(now.toEpochMilli());
+  }
+
   @Override
   public Instant instant() {
     return now;

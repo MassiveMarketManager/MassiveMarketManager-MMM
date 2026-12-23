@@ -38,7 +38,7 @@ class TrustedProxyTest {
     static class Echo {
       @GetMapping("/who")
       String who(HttpServletRequest request) {
-        return ClientAddress.of(request) + " via " + request.getServerName();
+        return ClientAddress.of(request) + " via " + request.getServerName() + (request.getServerPort() == request.getLocalPort() ? "" : ":" + request.getServerPort());
       }
     }
   }
@@ -81,9 +81,11 @@ class TrustedProxyTest {
     }
 
     @Test
-    void aClientCannotChooseTheHostName() throws Exception {
-      assertThat(who(port, "X-Forwarded-For", "203.0.113.7", "X-Forwarded-Host", "evil.example"))
-          .isEqualTo("203.0.113.7 via 127.0.0.1");
+    void aClientCannotChooseHostNameOrPort() throws Exception {
+      // Tomcat looks at the port only if the protocol is given as well.
+      assertThat(who(port, "X-Forwarded-For", "203.0.113.7", "X-Forwarded-Proto", "https",
+          "X-Forwarded-Host", "evil.example", "X-Forwarded-Port", "4711"))
+          .isEqualTo("203.0.113.7 via 127.0.0.1:443");
     }
   }
 

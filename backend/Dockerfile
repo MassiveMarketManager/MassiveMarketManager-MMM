@@ -38,6 +38,9 @@ COPY --from=build /app/target/*.jar /opt/app/app.jar
 # hundred MB besides it. With 75% of 1 GB the kernel killed the container under load.
 # G1 is set explicitly: on small machines the JVM would pick the serial collector, whose pauses were
 # at least twice as long under hashing load (195 ms instead of 89 ms).
+# glibc keeps freed memory in up to eight pools per core; the JVM does not see it, the container's limit
+# does. Two pools leave about 40 MB more room under repeated load.
+ENV MALLOC_ARENA_MAX=2
 ENV JAVA_TOOL_OPTIONS="-XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
 
 EXPOSE 9000
