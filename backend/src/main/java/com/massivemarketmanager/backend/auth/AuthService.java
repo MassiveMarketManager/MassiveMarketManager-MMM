@@ -1,5 +1,8 @@
 package com.massivemarketmanager.backend.auth;
 
+import com.massivemarketmanager.backend.limits.ClientAddress;
+import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.user.*;
 import jakarta.annotation.PostConstruct;
 import jakarta.security.auth.message.AuthException;
@@ -8,6 +11,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
@@ -27,6 +31,8 @@ public class AuthService {
   private final PasswordEncoder passwordEncoder;
   private final TokenService tokenService;
   private final VerificationService verificationService;
+  private final SignInGuard signInGuard;
+  private final KnownDevices knownDevices;
 
   private final AuthMailOutbox mails;
   private final TransactionOperations transactions;
@@ -38,7 +44,9 @@ public class AuthService {
   /**
    * Hash of a random value, made by the current encoder at startup, kept in memory only. Sign-in
    * checks unknown and pending addresses against it, so they take as long as a wrong password for
-   * an active account, with the same algorithm and cost even after the encoder changes.
+   * an active account. Holds only while all hashes have the same parameters: when those are
+   * raised, accounts still on the old ones answer at another speed until their next sign-in. Such
+   * a change needs a second dummy hash with the old parameters, checked for everyone.
    */
   private String dummyHash;
 
@@ -129,7 +137,19 @@ public class AuthService {
     }
   }
 
-  public AuthResponseDto signIn(@Valid SignInRequestDto request) throws AuthException {
+  /** @param device the new {@link KnownDevices} cookie */
+  public record SignIn(AuthResponseDto tokens, ResponseCookie device) {
+    @Override
+    public String toString() {
+      return "SignIn[<redacted>]";
+    }
+  }
+
+  /**
+   * @param client see {@link ClientAddress}
+   * @param device genuine {@link KnownDevices} cookie whose limit has paid for this request, or null
+   */
+  public SignIn signIn(@Valid SignInRequestDto request, String client, KnownDevices.Device device) throws AuthException {
     final String email = EmailAddresses.normalize(request.email());
     final String rawPassword = request.password() == null ? "" : request.password();
 
@@ -137,28 +157,63 @@ public class AuthService {
     // password yet) are checked against the in-memory dummy hash, so they cost the same as a wrong
     // password and answer the same. Blocked and deleted accounts may say so after the right
     // password: only their owner knows it.
+    //
+    // The attempt is counted first, before the database is asked: a refusal is not hidden behind the
+    // time of a hash, so it must not take longer for addresses that exist. Only a device that signed
+    // in with this very address before goes the other way round.
+    boolean ownDevice = knownDevices.isFor(device, email);
+    var attempt = ownDevice ? null : signInGuard.start(client, email, device == null);
     var userOpt = userRepository.findByEmail(email);
+    if (ownDevice) {
+      attempt = userOpt.filter(u -> knownDevices.isCurrent(device, u)).isPresent()
+          ? signInGuard.startKnown(device.accountId())
+          : signInGuard.start(client, email, false); // the password has changed since
+    }
     String hashToCheck = userOpt
         .filter(u -> u.getAccountStatus() != PENDING && u.getPasswordHash() != null)
         .map(User::getPasswordHash)
         .orElse(dummyHash);
-    boolean passwordMatches = passwordEncoder.matches(rawPassword, hashToCheck);
+    boolean passwordMatches;
+    try {
+      passwordMatches = passwordEncoder.matches(rawPassword, hashToCheck);
+    } catch (PasswordHashingBusyException e) {
+      attempt.undo();
+      throw e;
+    }
     if (!passwordMatches || hashToCheck == dummyHash) {
       throw new AuthException("INVALID_CREDENTIALS");
     }
 
     var user = userOpt.get();
+    attempt.succeeded(user.getId());
 
     if (user.getAccountStatus() == BLOCKED)     throw new AuthException("ACCOUNT_BLOCKED");
     // TODO: add processing logic if profile is safe-deleted
     if (user.getAccountStatus() == DELETED)     throw new AuthException("ACCOUNT_DELETED");
 
     if (passwordEncoder.upgradeEncoding(user.getPasswordHash())) {
-      user.setPasswordHash(passwordEncoder.encode(rawPassword));
-      userRepository.save(user);
+      upgradeHash(user, rawPassword);
     }
 
-    return issueTokens(user);
+    return new SignIn(issueTokens(user), knownDevices.cookie(user));
+  }
+
+  /**
+   * The stored hash was made with older parameters: hash the password again (sign-in is the only
+   * moment it is known). Writes just this column, and only if the hash is still the one that was
+   * checked, so a password changed in the meantime is not overwritten.
+   */
+  private void upgradeHash(User user, String rawPassword) {
+    try {
+      String upgraded = passwordEncoder.encode(rawPassword);
+      Integer replaced = transactions.execute(status ->
+          userRepository.replacePasswordHash(user.getId(), user.getPasswordHash(), upgraded));
+      if (replaced != null && replaced == 1) {
+        user.setPasswordHash(upgraded); // the device cookie is bound to the stored hash
+      }
+    } catch (PasswordHashingBusyException _) {
+      // The password was right: sign in now, upgrade next time.
+    }
   }
 
   /**

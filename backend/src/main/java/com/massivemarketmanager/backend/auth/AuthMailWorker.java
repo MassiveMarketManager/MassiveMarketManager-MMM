@@ -23,17 +23,19 @@ import org.springframework.transaction.support.TransactionOperations;
  *   <li>Claim: a short transaction locks due rows (other workers skip them), marks them with this
  *       claim and leases them for {@link #LEASE}. A crash at any later point means the row is
  *       claimed again after the lease, not lost.</li>
- *   <li>Send, outside any transaction. For a sign-up link the token is generated only now: an unsent
- *       link never exists in readable form, not even in the database. A link is not sent if it can
- *       no longer be used (used, expired, account no longer pending).</li>
+ *   <li>Send, outside any transaction. The token of a sign-up link or an invitation is generated only
+ *       now: an unsent link never exists in readable form, not even in the database. A link is not
+ *       sent if it can no longer be used (used, revoked, expired, account no longer pending, or a
+ *       sign-up link while public sign-up is closed).</li>
  *   <li>Complete: the token's SHA-256 is stored, its lifetime starts (so the link is valid as long
  *       as the mail says) and the row is deleted, all only if the row still carries this claim. If
  *       the process dies before this commit, or another worker claimed the row after the lease, that
- *       mail's link stays invalid and a later attempt sends a new one.</li>
+ *       mail's link stays invalid and a later attempt sends a new one. An invitation revoked while
+ *       its mail was being sent stays void.</li>
  * </ol>
- * Only real failures count as attempts. After {@link #MAX_ATTEMPTS} of them a sign-up link is
- * voided, so a mail that could not be delivered does not occupy one of the address's live-link
- * slots. Log lines contain neither the address nor the token, and are throttled: outages and floods
+ * Only real failures count as attempts. After {@link #MAX_ATTEMPTS} of them the sign-up link or
+ * invitation is voided, so a mail that could not be delivered does not occupy one of the address's
+ * live-link slots. Log lines contain neither the address nor the token, and are throttled: outages and floods
  * can be caused from outside.
  */
 @Slf4j
@@ -52,6 +54,7 @@ class AuthMailWorker {
   private final EmailVerificationTokenRepository tokens;
   private final MailService mail;
   private final TransactionOperations transactions;
+  private final PublicSignUp publicSignUp;
   private final Clock clock;
 
   private final ThrottledWarning sendFailed = new ThrottledWarning(log, "Sending an auth e-mail failed");
@@ -90,7 +93,7 @@ class AuthMailWorker {
   void send(Claimed m) {
     try {
       switch (m.kind()) {
-        case SIGN_UP_LINK -> sendSignUpLink(m);
+        case SIGN_UP_LINK, INVITATION_LINK -> sendLink(m);
         case SIGN_UP_NOTICE -> {
           mail.sendSignUpAttemptNotice(m.recipient());
           complete(m, null);
@@ -105,17 +108,22 @@ class AuthMailWorker {
     }
   }
 
-  private void sendSignUpLink(Claimed m) throws Exception {
+  private void sendLink(Claimed m) throws Exception {
     Instant now = clock.instant();
     boolean usable = Boolean.TRUE.equals(transactions.execute(s -> tokens.findById(m.tokenId())
-        .filter(t -> !t.isUsed() && t.getExpiresAt().isAfter(now) && t.getUser().getAccountStatus() == PENDING)
+        .filter(t -> !t.isUsed() && t.getExpiresAt().isAfter(now) && t.getUser().getAccountStatus() == PENDING
+            && publicSignUp.accepts(t.getPurpose()))
         .isPresent()));
-    if (!usable) { // used through another link, expired before it could be sent, or blocked/deleted
+    if (!usable) { // void, expired before it could be sent, blocked/deleted, or public sign-up closed
       complete(m, null);
       return;
     }
     String token = SecureTokens.generate();
-    mail.sendEmailVerification(m.recipient(), token);
+    if (m.kind() == AuthMail.Kind.INVITATION_LINK) {
+      mail.sendInvitation(m.recipient(), token);
+    } else {
+      mail.sendEmailVerification(m.recipient(), token);
+    }
     complete(m, token);
   }
 
@@ -123,10 +131,9 @@ class AuthMailWorker {
   private void complete(Claimed m, String token) {
     transactions.executeWithoutResult(s -> ownRow(m).ifPresent(row -> {
       if (token != null) {
-        tokens.findById(m.tokenId()).ifPresent(t -> {
-          t.setTokenHash(SecureTokens.sha256Hex(token));
-          t.setExpiresAt(clock.instant().plus(VerificationService.TOKEN_LIFETIME));
-        });
+        // Changes nothing if the link was voided while its mail was being sent.
+        tokens.markSent(m.tokenId(), SecureTokens.sha256Hex(token),
+            clock.instant().plus(VerificationService.lifetime(row.getToken().getPurpose())));
       }
       outbox.delete(row);
     }));

@@ -1,7 +1,12 @@
 package com.massivemarketmanager.backend.exception;
 
+import com.massivemarketmanager.backend.auth.PasswordHashingBusyException;
+import com.massivemarketmanager.backend.auth.SignUpByInvitationException;
+import com.massivemarketmanager.backend.auth.SignUpClosedException;
+import com.massivemarketmanager.backend.limits.TooManyAttemptsException;
 import jakarta.security.auth.message.AuthException;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -28,6 +33,44 @@ public class GlobalExceptionHandler {
         .body(Map.of("error", ex.getMessage()));
   }
 
+  /** Never says which limit it was, nor anything about the address. */
+  @ExceptionHandler(TooManyAttemptsException.class)
+  public ResponseEntity<Map<String, String>> handleTooManyAttempts(TooManyAttemptsException ex) {
+    return ResponseEntity
+        .status(HttpStatus.TOO_MANY_REQUESTS)
+        .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.retryAfterSeconds()))
+        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+        .body(Map.of("error", "TOO_MANY_ATTEMPTS"));
+  }
+
+  /** The same for every address, so not a 202 that promises a mail nobody sends. */
+  @ExceptionHandler(SignUpClosedException.class)
+  public ResponseEntity<Map<String, String>> handleSignUpClosed(SignUpClosedException ex) {
+    return ResponseEntity
+        .status(HttpStatus.SERVICE_UNAVAILABLE)
+        .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.retryAfterSeconds()))
+        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+        .body(Map.of("error", "SIGN_UP_CLOSED"));
+  }
+
+  /** Thrown before the body is read: the same for every address and everything that is not one. */
+  @ExceptionHandler(SignUpByInvitationException.class)
+  public ResponseEntity<Map<String, String>> handleSignUpByInvitation() {
+    return ResponseEntity
+        .status(HttpStatus.FORBIDDEN)
+        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+        .body(Map.of("error", "SIGN_UP_BY_INVITATION"));
+  }
+
+  /** Same answer for every address and password: it depends only on the load. */
+  @ExceptionHandler(PasswordHashingBusyException.class)
+  public ResponseEntity<Map<String, String>> handleBusy() {
+    return ResponseEntity
+        .status(HttpStatus.SERVICE_UNAVAILABLE)
+        .header(HttpHeaders.RETRY_AFTER, "2")
+        .body(Map.of("error", "SERVER_BUSY"));
+  }
+
   /**
    * Client errors whose messages contain values from the request: 400 with the usual minimal error
    * body, and nothing logged. Spring's default resolver logs each resolved exception's message at
@@ -39,6 +82,10 @@ public class GlobalExceptionHandler {
   @ExceptionHandler({BindException.class, HttpMessageNotReadableException.class,
       HandlerMethodValidationException.class, MethodArgumentTypeMismatchException.class})
   public void handleInvalidRequest(HttpServletResponse response) throws IOException {
-    response.sendError(HttpStatus.BAD_REQUEST.value());
+    // Committed: the client stopped sending, Tomcat has already closed the connection. Answering
+    // would throw, and Spring would log a stack trace for every such connection (20 KB each).
+    if (!response.isCommitted()) {
+      response.sendError(HttpStatus.BAD_REQUEST.value());
+    }
   }
 }

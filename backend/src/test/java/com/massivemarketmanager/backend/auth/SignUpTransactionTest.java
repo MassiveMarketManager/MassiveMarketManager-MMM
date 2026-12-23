@@ -2,6 +2,7 @@ package com.massivemarketmanager.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -9,10 +10,15 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.massivemarketmanager.backend.PostgresTestDatabase;
 import com.massivemarketmanager.backend.config.PasswordConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
+import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.LimitConfig;
+import com.massivemarketmanager.backend.limits.Limiter;
+import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
@@ -26,7 +32,9 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
 import org.springframework.mail.MailSendException;
+import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,8 +49,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({AuthService.class, VerificationService.class, AuthMailOutbox.class, AuthMailWorker.class,
-    UserMapperImpl.class, PasswordConfig.class, TimeConfig.class})
+@Import({AuthService.class, VerificationService.class, PasswordBlocklist.class, AuthMailOutbox.class, AuthMailWorker.class,
+    UserMapperImpl.class, PasswordConfig.class, TimeConfig.class, LimitConfig.class, Limiter.class, SignInGuard.class,
+    KnownDevices.class, PublicSignUp.class})
+@TestPropertySource(properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==",
+    "app.auth.public-sign-up=open"})
 class SignUpTransactionTest extends PostgresTestDatabase {
 
   @Autowired AuthService authService;
@@ -55,6 +66,7 @@ class SignUpTransactionTest extends PostgresTestDatabase {
   @Autowired PasswordEncoder encoder;
 
   @MockitoBean MailService mail;
+  @MockitoBean PwnedPasswords pwned; // no network in tests
   @MockitoBean TokenService tokenService;
   @MockitoBean RefreshTokenRepository refreshTokens;
 
@@ -282,6 +294,30 @@ class SignUpTransactionTest extends PostgresTestDatabase {
 
     assertThat(tokens.findByTokenHash(SecureTokens.sha256Hex(link)).orElseThrow().getExpiresAt())
         .isAfterOrEqualTo(beforeSending.plus(VerificationService.TOKEN_LIFETIME));
+  }
+
+  /** Sign-in upgrades a hash made with older parameters, and never overwrites a newer password. */
+  @Test
+  void signInUpgradesAnOldHashButNotOneThatChangedMeanwhile() throws Exception {
+    String email = address("upgrade");
+    String password = "the owner's own password";
+    authService.register(new SignUpRequestDto(email));
+    verificationService.verify(sentLinks(email, 1).get(0), email, password);
+    Long id = users.findByEmail(email).orElseThrow().getId();
+    String weak = new Argon2PasswordEncoder(16, 32, 1, 8192, 1).encode(password);
+    transactions.executeWithoutResult(s -> users.findById(id).orElseThrow().setPasswordHash(weak));
+
+    when(tokenService.createAccessToken(any())).thenReturn(new TokenService.AccessToken("a", Instant.now()));
+    when(tokenService.rotateRefreshToken(any())).thenReturn(new TokenService.RefreshTokenView("r", Instant.now()));
+
+    authService.signIn(new SignInRequestDto(email, password), "203.0.113.7", null);
+
+    String upgraded = users.findById(id).orElseThrow().getPasswordHash();
+    assertThat(upgraded).startsWith("$argon2id$v=19$m=19456,t=2,p=1$");
+    assertThat(encoder.matches(password, upgraded)).isTrue();
+    // Compare-and-set: the hash that was checked is no longer the stored one, so nothing changes.
+    assertThat(transactions.<Integer>execute(s -> users.replacePasswordHash(id, weak, "other"))).isZero();
+    assertThat(users.findById(id).orElseThrow().getPasswordHash()).isEqualTo(upgraded);
   }
 
   @Test

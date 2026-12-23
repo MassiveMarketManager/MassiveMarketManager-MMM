@@ -24,6 +24,11 @@ class AuthMailOutbox {
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
+  public void invitationLink(EmailVerificationToken token) {
+    add(AuthMail.Kind.INVITATION_LINK, token.getUser().getEmail(), token);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
   public void signUpNotice(String email) {
     add(AuthMail.Kind.SIGN_UP_NOTICE, email, null);
   }

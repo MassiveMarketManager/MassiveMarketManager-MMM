@@ -10,6 +10,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.massivemarketmanager.backend.config.PasswordConfig;
 import com.massivemarketmanager.backend.config.SecurityConfig;
+import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.Limiter;
+import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.User;
@@ -39,6 +42,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -52,7 +56,10 @@ import org.springframework.transaction.support.TransactionOperations;
  */
 @WebMvcTest(controllers = AuthController.class)
 @Import({SecurityConfig.class, PasswordConfig.class, AuthService.class, UserMapperImpl.class,
-    AuthEnumerationWebTest.NoTransactions.class})
+    AuthEnumerationWebTest.NoTransactions.class, Limiter.class, SignInGuard.class, KnownDevices.class})
+@TestPropertySource(properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==",
+    "app.auth.public-sign-up=open", // closed: SignUpByInvitationWebTest
+    "app.limits.all-sign-ups.burst=1000", "app.limits.all-sign-ups.refill=1000", "app.limits.all-sign-ups.per=1m"})
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
 class AuthEnumerationWebTest {
@@ -106,8 +113,20 @@ class AuthEnumerationWebTest {
   }
 
   /** Performs the request; sign-up answers asynchronously, so its result is dispatched. */
+  /** Shared by all tests, like the counters of the limits. */
+  private static final java.util.concurrent.atomic.AtomicInteger CLIENTS = new java.util.concurrent.atomic.AtomicInteger();
+
+  private static String newClient() {
+    int n = CLIENTS.incrementAndGet();
+    return "198.51." + n / 250 + "." + (n % 250 + 1);
+  }
+
   private MockHttpServletResponse call(String path, String email, String password) throws Exception {
-    MvcResult result = mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)
+    String client = newClient(); // everyone from somewhere else: limits are tested below
+    MvcResult result = mvc.perform(post(path).with(request -> {
+      request.setRemoteAddr(client);
+      return request;
+    }).contentType(MediaType.APPLICATION_JSON)
             .content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"))
         .andReturn();
     if (result.getRequest().isAsyncStarted()) {
@@ -227,5 +246,57 @@ class AuthEnumerationWebTest {
 
     assertThat(status).isEqualTo(404);
     org.mockito.Mockito.verifyNoInteractions(users, mails, verificationService);
+  }
+  /**
+   * At the hashing limit everyone gets the same 503, known or not, and never a 500. Broken text in
+   * a password is an ordinary bad request.
+   */
+  @Test
+  void aBusyServerAnswersTheSameForEveryAddress() throws Exception {
+    known(AccountStatus.ACTIVE);
+    org.mockito.Mockito.doThrow(new PasswordHashingBusyException()).when(users).findByEmail(anyString());
+
+    for (String email : List.of(KNOWN, UNKNOWN)) {
+      var response = mvc.perform(post("/api/auth/sign-in").contentType(MediaType.APPLICATION_JSON)
+          .content("{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}")).andReturn().getResponse();
+      assertThat(response.getStatus()).isEqualTo(503);
+      assertThat(response.getHeader("Retry-After")).isEqualTo("2");
+      assertThat(response.getContentAsString()).isEqualTo("{\"error\":\"SERVER_BUSY\"}");
+    }
+  }
+
+  @Test
+  void brokenTextInAPasswordIsABadRequestNotAServerError() throws Exception {
+    int status = mvc.perform(post("/api/auth/sign-in").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"email\":\"" + KNOWN + "\",\"password\":\"half a pair \\ud800\"}"))
+        .andReturn().getResponse().getStatus();
+    assertThat(status).isEqualTo(400);
+  }
+  /** After too many wrong passwords everyone gets the same 429 at the same attempt, known or not. */
+  @Test
+  void pausesDoNotTellWhetherAnAddressHasAnAccount() throws Exception {
+    List<String> histories = new ArrayList<>();
+    for (AccountStatus status : AccountStatus.values()) {
+      known(status);
+      histories.add(historyOfWrongPasswords(KNOWN, newClient()));
+    }
+    histories.add(historyOfWrongPasswords(UNKNOWN, newClient()));
+
+    assertThat(histories).allSatisfy(h -> assertThat(h).isEqualTo(histories.getFirst()));
+    assertThat(histories.getFirst()).startsWith("401 401 401 401 401 429").endsWith("Retry-After 60");
+  }
+
+  private String historyOfWrongPasswords(String email, String client) throws Exception {
+    var history = new StringBuilder();
+    MockHttpServletResponse last = null;
+    for (int i = 0; i < 8; i++) {
+      last = mvc.perform(post("/api/auth/sign-in").with(request -> {
+        request.setRemoteAddr(client);
+        return request;
+      }).contentType(MediaType.APPLICATION_JSON)
+          .content("{\"email\":\"" + email + "\",\"password\":\"a wrong password\"}")).andReturn().getResponse();
+      history.append(last.getStatus()).append(' ');
+    }
+    return history + fingerprint(last) + " Retry-After " + last.getHeader("Retry-After");
   }
 }

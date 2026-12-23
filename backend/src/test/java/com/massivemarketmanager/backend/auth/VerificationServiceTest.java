@@ -39,10 +39,15 @@ class VerificationServiceTest {
   private final EmailVerificationTokenRepository repo = mock(EmailVerificationTokenRepository.class);
   private final UserRepository users = mock(UserRepository.class);
   private final RefreshTokenRepository refreshTokens = mock(RefreshTokenRepository.class);
+  private final PwnedPasswords pwned = mock(PwnedPasswords.class);
   private final PasswordEncoder encoder = spy(new BCryptPasswordEncoder(4)); // fast for tests
   private final AuthMailOutbox mails = mock(AuthMailOutbox.class);
-  private final VerificationService service = new VerificationService(
-      repo, users, refreshTokens, encoder, TransactionOperations.withoutTransaction(), mails, CLOCK);
+  private final VerificationService service = service(PublicSignUp.OPEN);
+
+  private VerificationService service(String publicSignUp) {
+    return new VerificationService(repo, users, refreshTokens, new PasswordBlocklist(), pwned, encoder,
+        TransactionOperations.withoutTransaction(), mails, new PublicSignUp(publicSignUp), CLOCK);
+  }
 
   private Instant now() {
     return CLOCK.instant();
@@ -63,6 +68,13 @@ class VerificationServiceTest {
     when(repo.findByTokenHashWithUser(SecureTokens.sha256Hex("t"))).thenReturn(Optional.of(token));
     when(repo.findById(10L)).thenReturn(Optional.of(token));
     when(users.findByIdForUpdate(1L)).thenReturn(Optional.of(user));
+    when(repo.reservePasswordLookup(10L, VerificationService.MAX_PASSWORD_LOOKUPS)).thenAnswer(inv -> {
+      if (token.getPasswordLookups() >= VerificationService.MAX_PASSWORD_LOOKUPS) {
+        return 0;
+      }
+      token.setPasswordLookups(token.getPasswordLookups() + 1);
+      return 1;
+    });
     return token;
   }
 
@@ -97,6 +109,72 @@ class VerificationServiceTest {
     assertThat(token.getUser().getPasswordHash()).isNull();
   }
 
+  /** The local list alone decides: nothing is sent, nothing counted, the link stays usable. */
+  @Test
+  void aPasswordOnTheLocalListIsRefusedWithoutAskingAnyone() throws AuthException {
+    var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);
+
+    assertThatThrownBy(() -> service.verify("t", " Alice@Example.com ", "passwordpassword"))
+        .isInstanceOf(AuthException.class).hasMessage("PASSWORD_COMPROMISED");
+    org.mockito.Mockito.verifyNoInteractions(pwned);
+    assertThat(token.getPasswordLookups()).isZero();
+    verify(encoder, never()).encode(any());
+
+    service.verify("t", EMAIL, NEW_PASSWORD);
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+  }
+
+  /** One link cannot cause any number of outgoing requests; the last allowed one can still succeed. */
+  @Test
+  void aLinkMayAskAboutTenPasswords() throws AuthException {
+    var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);
+    when(pwned.contains("a breached one, sadly")).thenReturn(true);
+    for (int i = 1; i < VerificationService.MAX_PASSWORD_LOOKUPS; i++) {
+      assertThatThrownBy(() -> service.verify("t", EMAIL, "a breached one, sadly")).hasMessage("PASSWORD_COMPROMISED");
+    }
+    assertThat(token.isUsed()).isFalse();
+    service.check("t");
+
+    service.verify("t", EMAIL, NEW_PASSWORD);
+
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+  }
+
+  /** A busy server (503) must not use up the link: ten retries would kill it. */
+  @Test
+  void aBusyServerUsesUpNothing() throws AuthException {
+    var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);
+    org.mockito.Mockito.doThrow(new PasswordHashingBusyException()).when(encoder).encode(NEW_PASSWORD);
+    for (int i = 0; i <= VerificationService.MAX_PASSWORD_LOOKUPS; i++) {
+      assertThatThrownBy(() -> service.verify("t", EMAIL, NEW_PASSWORD)).isInstanceOf(PasswordHashingBusyException.class);
+    }
+    assertThat(token.getPasswordLookups()).isZero();
+    org.mockito.Mockito.verifyNoInteractions(pwned);
+
+    org.mockito.Mockito.doCallRealMethod().when(encoder).encode(NEW_PASSWORD);
+    service.verify("t", EMAIL, NEW_PASSWORD);
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+  }
+
+  @Test
+  void afterTenLookupsTheLinkIsDead() {
+    var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);
+    token.setPasswordLookups(VerificationService.MAX_PASSWORD_LOOKUPS);
+
+    assertThatThrownBy(() -> service.check("t")).hasMessage("INVALID_LINK");
+    assertThatThrownBy(() -> service.verify("t", EMAIL, NEW_PASSWORD)).hasMessage("INVALID_LINK");
+    org.mockito.Mockito.verifyNoInteractions(pwned);
+  }
+
+  /** Only the holder of a link who knows the address can make the server ask the breach database. */
+  @Test
+  void aWrongAddressAsksNothingAboutThePassword() {
+    link(AccountStatus.PENDING, now().plusSeconds(600), false);
+
+    assertThatThrownBy(() -> service.verify("t", "guess@example.com", NEW_PASSWORD)).hasMessage("INVALID_LINK_OR_EMAIL");
+    org.mockito.Mockito.verifyNoInteractions(pwned);
+  }
+
   /** The address is compared under the user-row lock, never against a stale read. */
   @Test
   void theAddressIsComparedUnderTheLock() throws AuthException {
@@ -104,7 +182,7 @@ class VerificationServiceTest {
 
     service.verify("t", EMAIL, NEW_PASSWORD);
 
-    verify(users, org.mockito.Mockito.times(2)).findByIdForUpdate(1L); // address check + final step
+    verify(users, org.mockito.Mockito.times(3)).findByIdForUpdate(1L); // address check, lookup count, final step
   }
 
   /** No password is hashed for a request without a usable link or the right address. */
@@ -153,6 +231,29 @@ class VerificationServiceTest {
     assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.PENDING);
   }
 
+  /** #244: closing public sign-up also stops the links it has already sent, but not invitations. */
+  @Test
+  void whilePublicSignUpIsClosedOnlyInvitationsWork() throws AuthException {
+    var closed = service(PublicSignUp.CLOSED);
+    var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);
+    assertThatThrownBy(() -> closed.check("t")).hasMessage("INVALID_LINK");
+    assertThatThrownBy(() -> closed.verify("t", EMAIL, NEW_PASSWORD)).hasMessage("INVALID_LINK");
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.PENDING);
+
+    token.setPurpose(TokenPurpose.INVITATION);
+    closed.check("t");
+    closed.verify("t", EMAIL, NEW_PASSWORD);
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+  }
+
+  /** Whoever confirmed while sign-up was open is still told to sign in. */
+  @Test
+  void aUsedSignUpLinkSaysAlreadyConfirmedAlsoWhileClosed() {
+    link(AccountStatus.ACTIVE, now().plusSeconds(600), true);
+
+    assertThatThrownBy(() -> service(PublicSignUp.CLOSED).check("t")).hasMessage("ALREADY_CONFIRMED");
+  }
+
   /** Re-checked under the lock: a second submission that passed the first check fails. */
   @Test
   void aSecondSubmissionLosesTheRace() {
@@ -195,11 +296,13 @@ class VerificationServiceTest {
   @ExtendWith(OutputCaptureExtension.class)
   void aNewLinkIsRefusedOnlyWhileLiveOnesExist(CapturedOutput output) {
     var user = User.builder().id(1L).email(EMAIL).build();
-    when(repo.countLive(eq(user), eq(TokenPurpose.SIGN_UP), any(), eq(VerificationService.MAX_FAILED_CHECKS)))
+    when(repo.countLive(eq(user), eq(TokenPurpose.SIGN_UP), any(), eq(VerificationService.MAX_FAILED_CHECKS),
+        eq(VerificationService.MAX_PASSWORD_LOOKUPS)))
         .thenReturn((long) VerificationService.MAX_LIVE_LINKS);
     assertThat(service.issueLink(user)).isFalse();
 
-    when(repo.countLive(eq(user), eq(TokenPurpose.SIGN_UP), any(), eq(VerificationService.MAX_FAILED_CHECKS)))
+    when(repo.countLive(eq(user), eq(TokenPurpose.SIGN_UP), any(), eq(VerificationService.MAX_FAILED_CHECKS),
+        eq(VerificationService.MAX_PASSWORD_LOOKUPS)))
         .thenReturn(0L);
     assertThat(service.issueLink(user)).isTrue();
 

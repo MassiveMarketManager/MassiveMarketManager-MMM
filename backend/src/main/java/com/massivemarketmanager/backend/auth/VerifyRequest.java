@@ -12,7 +12,7 @@ import jakarta.validation.constraints.Size;
 public record VerifyRequest(
     @NotBlank @Size(max = 128) String token,
     @NotBlank @ValidEmail String email,
-    @NotBlank @Size(min = 8, max = 72) String password
+    @NotBlank @ValidPassword(min = Passwords.MIN_NEW_LENGTH) String password
 ) {
   /** Never prints the values: they are secrets or personal data, and records end up in logs. */
   @Override

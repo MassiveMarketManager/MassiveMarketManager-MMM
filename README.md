@@ -55,13 +55,33 @@ This architecture allows MMM to operate as a scalable, modular DeFi instrument c
    ```
 3. Access:
    - API: [http://localhost:9000](http://localhost:9000) (bound to `127.0.0.1` only)
-   - Mail: every e-mail of the dev backend (e.g. the verification e-mail after sign-up) lands in
-     Mailpit at [http://localhost:8025](http://localhost:8025); nothing is sent to real addresses.
-     Take the `token` from the verification link and call `POST /api/auth/verify?token=…`.
+   - Mail: every e-mail of the dev backend (e.g. an invitation) lands in Mailpit at
+     [http://localhost:8025](http://localhost:8025); nothing is sent to real addresses.
+     Take the `token` from the link in the mail and call `POST /api/auth/verify` with the JSON body
+     `{"token": "…", "email": "…", "password": "…"}`. Never put the token into a URL: URLs end up in
+     access logs.
    - Database: not published on the host; use `docker exec -it mmm_postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB>`
      (asks for `POSTGRES_PASSWORD`). The application connects as `DB_APP_USER` (data access only),
      the `migrate` service as `DB_OWNER_USER`; the superuser cannot log in over the network.
    - Frontend: see [`frontend/README.md`](frontend/README.md)
+
+Accounts are created by invitation; public sign-up is closed (for local development,
+`DEV_PUBLIC_SIGN_UP=open` in `backend/.env` opens it). While the application is running, in dev or prod:
+
+```bash
+cd backend
+bash ops/invitations.sh invite   # or: revoke
+```
+
+The command asks for the e-mail address and for a confirmation. Type the address there; never pass it
+as an argument or through `echo`, or it stays in the history of your shell. The link in the mail is
+valid for 24 hours, and an invitation can be revoked until it is used. Exit codes: 0 done, 1 failed,
+2 wrong usage or address, 4 not confirmed, 5 nothing changed (the message says why).
+
+The command only queues the mail. If the mail server does not accept it, the application tries again for
+about an hour and a half; after the last attempt the invitation is void, and only the application log says
+so ("Gave up sending an auth e-mail", without the address). If no mail arrives, look there and invite
+again. If the log says nothing, the mail was accepted: check the address and the mail provider.
 
 The database schema is created and changed only by Flyway migrations in
 `backend/src/main/resources/db/migration`. The one-shot `migrate` service applies them and exits

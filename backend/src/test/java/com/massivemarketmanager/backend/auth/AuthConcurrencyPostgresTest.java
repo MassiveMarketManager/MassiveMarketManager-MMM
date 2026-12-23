@@ -10,6 +10,10 @@ import static org.mockito.Mockito.verify;
 import com.massivemarketmanager.backend.PostgresTestDatabase;
 import com.massivemarketmanager.backend.config.PasswordConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
+import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.LimitConfig;
+import com.massivemarketmanager.backend.limits.Limiter;
+import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
@@ -32,6 +36,7 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,8 +49,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({AuthService.class, VerificationService.class, AuthMailOutbox.class, AuthMailWorker.class,
-    UserMapperImpl.class, PasswordConfig.class, TimeConfig.class})
+@Import({AuthService.class, VerificationService.class, PasswordBlocklist.class, AuthMailOutbox.class, AuthMailWorker.class,
+    UserMapperImpl.class, PasswordConfig.class, TimeConfig.class, LimitConfig.class, Limiter.class, SignInGuard.class,
+    KnownDevices.class, PublicSignUp.class})
+@TestPropertySource(properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==",
+    "app.auth.public-sign-up=open"})
 @ExtendWith(OutputCaptureExtension.class)
 class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
 
@@ -59,6 +67,7 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
   @Autowired PasswordEncoder encoder;
 
   @MockitoBean MailService mail;
+  @MockitoBean PwnedPasswords pwned; // no network in tests
   @MockitoBean TokenService tokenService;
 
   private static String address(String prefix) {
@@ -260,6 +269,26 @@ class AuthConcurrencyPostgresTest extends PostgresTestDatabase {
     assertThat(outcomes).containsOnlyOnce("OK");
     String winner = "password number " + outcomes.indexOf("OK");
     assertThat(encoder.matches(winner, users.findByEmail(email).orElseThrow().getPasswordHash())).isTrue();
+  }
+
+  /** The limit of lookups holds for parallel requests, and a link that reached it frees its slot. */
+  @Test
+  void parallelRequestsCannotExceedThePasswordLookupsOfALink() throws Exception {
+    String email = address("lookups");
+    authService.register(new SignUpRequestDto(email));
+    String link = sentLinks(email, 1).get(0);
+    org.mockito.Mockito.when(pwned.contains(anyString())).thenReturn(true);
+
+    List<Callable<String>> attempts = new ArrayList<>();
+    for (int i = 0; i < 25; i++) {
+      attempts.add(verifying(link, email, "vier Birnen im Schnee"));
+    }
+    List<String> outcomes = atOnce(attempts);
+
+    verify(pwned, times(VerificationService.MAX_PASSWORD_LOOKUPS)).contains(anyString());
+    assertThat(outcomes).filteredOn("PASSWORD_COMPROMISED"::equals).hasSize(VerificationService.MAX_PASSWORD_LOOKUPS);
+    assertThat(outcomes).filteredOn("INVALID_LINK"::equals).hasSize(25 - VerificationService.MAX_PASSWORD_LOOKUPS);
+    assertThat(verificationService.countLive(users.findByEmail(email).orElseThrow(), Instant.now())).isZero();
   }
 
   /** Several outbox workers at once (e.g. two instances): every mail goes out exactly once. */

@@ -41,7 +41,7 @@ public class EmailVerificationToken {
     @Column(nullable = false)
     private Instant expiresAt;
 
-    /** Used, or void because another link of the same account was used. */
+    /** Used, or void: another link of the same account was used, or the invitation was revoked. */
     @Column(nullable = false)
     private boolean used = false;
 
@@ -50,4 +50,8 @@ public class EmailVerificationToken {
     /** Wrong e-mail addresses entered with this link. */
     @Column(nullable = false)
     private int failedChecks = 0;
+
+    /** Passwords this link made the server ask the breach database about. */
+    @Column(nullable = false)
+    private int passwordLookups = 0;
 }

@@ -1,7 +1,9 @@
 package com.massivemarketmanager.backend.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -29,6 +31,7 @@ import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilte
 import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -39,7 +42,7 @@ import org.springframework.test.web.servlet.MockMvc;
  * token. Guards against settings that silently stop working, e.g. renamed property keys.
  */
 @WebMvcTest(controllers = AuthController.class)
-@Import(SecurityConfig.class)
+@Import({SecurityConfig.class, com.massivemarketmanager.backend.limits.Limiter.class, com.massivemarketmanager.backend.limits.KnownDevices.class, TimeConfig.class})
 // Spring Security and springdoc are not part of the @WebMvcTest slice in Spring Boot 4.
 @ImportAutoConfiguration({
     SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
@@ -48,7 +51,7 @@ import org.springframework.test.web.servlet.MockMvc;
     SwaggerConfig.class, SwaggerUiConfigProperties.class, SwaggerUiOAuthProperties.class})
 @TestPropertySource(
     locations = "file:src/main/resources/application.properties",
-    properties = {"spring.config.import=", "spring.cloud.vault.enabled=false"})
+    properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", "spring.config.import=", "spring.cloud.vault.enabled=false"})
 class ProductionWebSettingsTest {
 
   @Autowired
@@ -94,6 +97,17 @@ class ProductionWebSettingsTest {
   void requestsWithoutATokenGet401() throws Exception {
     mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
     mvc.perform(get("/api/dashboard/stats")).andExpect(status().isUnauthorized());
+  }
+
+  /** #244: as shipped, nobody can create an account through the API. */
+  @Test
+  void publicSignUpIsClosed() throws Exception {
+    var response = mvc.perform(post("/api/auth/sign-up").contentType(MediaType.APPLICATION_JSON)
+        .content("{\"email\":\"alice@example.com\"}")).andReturn().getResponse();
+
+    assertThat(response.getStatus()).isEqualTo(403);
+    assertThat(response.getContentAsString()).isEqualTo("{\"error\":\"SIGN_UP_BY_INVITATION\"}");
+    verifyNoInteractions(authService);
   }
 
   /** Control: with the docs switched on they are served, so the 404s above are not a test artefact. */

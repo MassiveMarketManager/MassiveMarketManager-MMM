@@ -13,6 +13,11 @@ import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWrite
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
+/**
+ * Before adding "sign in with ..." (OAuth 2.0 / OpenID Connect), read
+ * docs/backend/oauth_sign_in_rules.md: linking a provider to an account the wrong way lets others
+ * take the account over.
+ */
 @Configuration
 @RequiredArgsConstructor
 public class SecurityConfig {

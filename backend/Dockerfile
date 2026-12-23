@@ -33,8 +33,19 @@ USER app
 WORKDIR /opt/app
 COPY --from=build /app/target/*.jar /opt/app/app.jar
 
-# Container-aware JVM defaults
-ENV JAVA_TOOL_OPTIONS="-XX:+ExitOnOutOfMemoryError -XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0 -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
+# Container-aware JVM defaults. Half of the container's memory for the heap: password hashing
+# (Argon2id) allocates so much that the heap really grows to its maximum, and the JVM needs a few
+# hundred MB besides it. With 75% of 1 GB the kernel killed the container under load.
+# G1 is set explicitly: on small machines the JVM would pick the serial collector, whose pauses were
+# at least twice as long under hashing load (195 ms instead of 89 ms).
+# glibc keeps freed memory in up to eight pools per core; the JVM does not see it, the container's limit
+# does. Two pools leave about 40 MB more room under repeated load.
+ENV MALLOC_ARENA_MAX=2
+ENV JAVA_TOOL_OPTIONS="-XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
+
+# This image knows the invitation command: ops/invitations.sh refuses images without the label, which
+# would ignore the command and try to start the web application.
+LABEL com.massivemarketmanager.invitations="1"
 
 EXPOSE 9000
 ENTRYPOINT ["java","-jar","/opt/app/app.jar"]
