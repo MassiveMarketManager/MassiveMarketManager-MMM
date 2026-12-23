@@ -132,15 +132,17 @@ public class KnownDevices {
 
   /** @param use keeps the three kinds of MAC apart */
   private byte[] mac(String use, byte[] data) {
-    byte[] prefix = (use + '\n').getBytes(StandardCharsets.US_ASCII);
-    return mac(key, ByteBuffer.allocate(prefix.length + data.length).put(prefix).put(data).array());
+    return mac(key, (use + '\n').getBytes(StandardCharsets.US_ASCII), data);
   }
 
-  private static byte[] mac(SecretKeySpec key, byte[] data) {
+  private static byte[] mac(SecretKeySpec key, byte[]... parts) {
     try {
       Mac mac = Mac.getInstance("HmacSHA256");
       mac.init(key);
-      return mac.doFinal(data);
+      for (byte[] part : parts) {
+        mac.update(part);
+      }
+      return mac.doFinal();
     } catch (GeneralSecurityException e) {
       throw new IllegalStateException(e);
     }
