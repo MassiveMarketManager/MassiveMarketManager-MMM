@@ -117,7 +117,8 @@ public class VerificationService {
    *   <li>A password that is known from breaches or easy to guess is refused; the link stays
    *       usable. The local list decides first. The breach database is asked in addition, only for
    *       the holder of a link and at most {@link #MAX_PASSWORD_LOOKUPS} times per link.</li>
-   *   <li>The password is hashed outside any transaction.</li>
+   *   <li>The password is hashed outside any transaction, before the breach database is asked: a
+   *       busy server must not use up one of the lookups.</li>
    *   <li>A transaction locks the user row and checks everything again, so two submissions or two
    *       links cannot both succeed. It sets the password, activates the account, voids the other
    *       links, revokes any refresh tokens and queues the "account activated" mail.</li>
@@ -152,6 +153,9 @@ public class VerificationService {
     if (blocklist.contains(rawPassword, address)) {
       throw new AuthException("PASSWORD_COMPROMISED");
     }
+    // Hashed before the lookup is counted: if the server is too busy (503) the attempt costs nothing.
+    String passwordHash = passwordEncoder.encode(rawPassword);
+
     // Counted before asking, so parallel requests cannot exceed the limit. Under the user-row lock
     // like every other change of the link: writing the entity elsewhere would restore an old count.
     boolean mayAsk = Boolean.TRUE.equals(transactions.execute(s -> {
@@ -164,8 +168,6 @@ public class VerificationService {
     if (pwnedPasswords.contains(rawPassword)) {
       throw new AuthException("PASSWORD_COMPROMISED");
     }
-
-    String passwordHash = passwordEncoder.encode(rawPassword);
 
     AuthException failure = transactions.execute(status -> {
       var user = users.findByIdForUpdate(userId).orElseThrow();
