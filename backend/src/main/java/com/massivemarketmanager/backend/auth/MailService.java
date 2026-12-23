@@ -202,7 +202,8 @@ public class MailService {
         Open this link, enter this e-mail address and choose your password:
         %1$s
 
-        The link is valid for 24 hours. If it has expired, ask us for a new invitation.
+        The link is valid for 24 hours. If it has expired, ask the person who
+        invited you for a new invitation.
 
         If you did not expect this invitation, you do not need to do anything.
         """;
