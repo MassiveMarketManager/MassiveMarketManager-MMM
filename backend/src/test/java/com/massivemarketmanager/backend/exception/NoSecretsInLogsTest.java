@@ -39,7 +39,8 @@ import org.springframework.test.web.servlet.MockMvc;
     SecurityFilterAutoConfiguration.class})
 @TestPropertySource(
     locations = "file:src/main/resources/application.properties",
-    properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", "spring.config.import=", "spring.cloud.vault.enabled=false"})
+    properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", "spring.config.import=", "spring.cloud.vault.enabled=false",
+        "app.auth.public-sign-up=open"}) // otherwise sign-up is refused before anything is validated
 @ExtendWith(OutputCaptureExtension.class)
 class NoSecretsInLogsTest {
 

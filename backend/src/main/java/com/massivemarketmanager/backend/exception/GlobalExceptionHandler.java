@@ -1,6 +1,7 @@
 package com.massivemarketmanager.backend.exception;
 
 import com.massivemarketmanager.backend.auth.PasswordHashingBusyException;
+import com.massivemarketmanager.backend.auth.SignUpByInvitationException;
 import com.massivemarketmanager.backend.auth.SignUpClosedException;
 import com.massivemarketmanager.backend.limits.TooManyAttemptsException;
 import jakarta.security.auth.message.AuthException;
@@ -50,6 +51,15 @@ public class GlobalExceptionHandler {
         .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.retryAfterSeconds()))
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
         .body(Map.of("error", "SIGN_UP_CLOSED"));
+  }
+
+  /** Thrown before the body is read: the same for every address and everything that is not one. */
+  @ExceptionHandler(SignUpByInvitationException.class)
+  public ResponseEntity<Map<String, String>> handleSignUpByInvitation() {
+    return ResponseEntity
+        .status(HttpStatus.FORBIDDEN)
+        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+        .body(Map.of("error", "SIGN_UP_BY_INVITATION"));
   }
 
   /** Same answer for every address and password: it depends only on the load. */

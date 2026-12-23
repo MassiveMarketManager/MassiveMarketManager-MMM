@@ -41,7 +41,7 @@ public class EmailVerificationToken {
     @Column(nullable = false)
     private Instant expiresAt;
 
-    /** Used, or void because another link of the same account was used. */
+    /** Used, or void: another link of the same account was used, or the invitation was revoked. */
     @Column(nullable = false)
     private boolean used = false;
 

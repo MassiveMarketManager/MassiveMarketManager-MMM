@@ -194,15 +194,42 @@ public class MailService {
         mailSender.send(msg);
     }
 
-    public void sendEmailVerification(String to, String token) throws MessagingException {
+    private static final String SUBJECT_INVITATION = "Your invitation to MMM";
+
+    private static final String TEXT_INVITATION = """
+        You are invited to create an account at MMM (Massive Market Manager).
+
+        Open this link, enter this e-mail address and choose your password:
+        %1$s
+
+        The link is valid for 24 hours. If it has expired, ask us for a new invitation.
+
+        If you did not expect this invitation, you do not need to do anything.
+        """;
+
+    public void sendInvitation(String to, String token) throws MessagingException {
+        var msg = mailSender.createMimeMessage();
+        var helper = new MimeMessageHelper(msg, false, "UTF-8");
+        helper.setFrom(appProps.mail().from());
+        helper.setTo(to);
+        helper.setSubject(SUBJECT_INVITATION);
+        helper.setText(TEXT_INVITATION.formatted(confirmationLink(token)));
+        mailSender.send(msg);
+    }
+
+    private String confirmationLink(String token) {
         // The token goes into the fragment, not the query string: browsers never send the fragment
         // to a server, so it does not end up in access logs or Referer headers.
-        final String link = UriComponentsBuilder
+        return UriComponentsBuilder
                 .fromUriString(appProps.frontendBaseUrl())
                 .path("/auth/verify")
                 .fragment("token=" + token)
                 .build()
                 .toUriString();
+    }
+
+    public void sendEmailVerification(String to, String token) throws MessagingException {
+        final String link = confirmationLink(token);
 
         var msg = mailSender.createMimeMessage();
         var helper = new MimeMessageHelper(msg, true,"UTF-8");
