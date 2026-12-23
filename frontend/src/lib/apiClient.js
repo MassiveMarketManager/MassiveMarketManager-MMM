@@ -35,28 +35,48 @@ const ERROR_MESSAGES = {
   SERVER_BUSY: "The server is busy. Please wait a few seconds and try again.",
 }
 
+/** Rounded up, so nobody comes back too early. */
+function waitingTime(seconds) {
+  const unit = (n, name) => `${n} ${name}${n === 1 ? "" : "s"}`
+  if (seconds < 60) return unit(seconds, "second")
+  const minutes = Math.ceil(seconds / 60)
+  return minutes < 60 ? unit(minutes, "minute") : `about ${unit(Math.ceil(minutes / 60), "hour")}`
+}
+
+/** @param retryAfter seconds, or null if the server did not say */
+function tryAgain(retryAfter) {
+  return retryAfter ? `Please try again in ${waitingTime(retryAfter)}.` : "Please wait a while and try again."
+}
+
+function messageFor(status, code, retryAfter) {
+  if (code === "SIGN_UP_CLOSED") return `Sign-up is closed at the moment. ${tryAgain(retryAfter)}`
+  if (status === 429) return `Too many attempts. ${tryAgain(retryAfter)}`
+  return ERROR_MESSAGES[code] ?? messageForStatus(status)
+}
+
 function messageForStatus(status) {
   if (status === 400) return "Please check your input."
   if (status === 401) return "Please sign in."
   if (status === 403) return "You are not allowed to do this."
   if (status === 413) return "The request is too large."
-  if (status === 429) return "Too many attempts. Please wait a moment and try again."
   return "Something went wrong. Please try again later."
 }
 
 export class ApiError extends Error {
-  constructor(status, payload) {
+  constructor(status, payload, retryAfter = null) {
     // Only the backend's own codes (UPPER_SNAKE). Spring's default error body also has an "error"
     // field, holding the reason phrase ("Bad Request"); that is not a code.
     const code = payload && typeof payload === "object" && typeof payload.error === "string"
       && /^[A-Z][A-Z0-9_]*$/.test(payload.error)
       ? payload.error
       : null
-    super(ERROR_MESSAGES[code] ?? messageForStatus(status))
+    super(messageFor(status, code, retryAfter))
     this.name = "ApiError"
     this.status = status
     /** The backend's error code, e.g. "LINK_EXPIRED", or null. */
     this.code = code
+    /** Seconds until it makes sense to try again (429, 503), or null. */
+    this.retryAfter = retryAfter
   }
 }
 
@@ -105,7 +125,9 @@ export async function request(path, { method = "GET", body, auth = true, headers
   const payload = isJson ? await res.json().catch(() => null) : await res.text()
 
   if (!res.ok) {
-    throw new ApiError(res.status, payload)
+    // Whole seconds from our backend; a proxy may send a date instead, which is not worth parsing.
+    const retryAfter = res.headers.get("retry-after") ?? ""
+    throw new ApiError(res.status, payload, /^\d{1,6}$/.test(retryAfter) ? Number(retryAfter) : null)
   }
 
   return payload
