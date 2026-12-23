@@ -43,5 +43,9 @@ COPY --from=build /app/target/*.jar /opt/app/app.jar
 ENV MALLOC_ARENA_MAX=2
 ENV JAVA_TOOL_OPTIONS="-XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
 
+# This image knows the invitation command: ops/invitations.sh refuses images without the label, which
+# would ignore the command and try to start the web application.
+LABEL com.massivemarketmanager.invitations="1"
+
 EXPOSE 9000
 ENTRYPOINT ["java","-jar","/opt/app/app.jar"]

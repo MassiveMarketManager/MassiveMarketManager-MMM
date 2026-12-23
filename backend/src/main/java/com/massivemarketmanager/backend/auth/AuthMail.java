@@ -25,6 +25,8 @@ public class AuthMail {
   public enum Kind {
     /** Link to confirm the address and choose a password; the token is generated when sending. */
     SIGN_UP_LINK,
+    /** The same link for somebody we invited (#244). */
+    INVITATION_LINK,
     /** Someone signed up with the address of an existing active account. */
     SIGN_UP_NOTICE,
     /** The address was confirmed and a password set. */
@@ -42,7 +44,7 @@ public class AuthMail {
   @Column(nullable = false, length = 254)
   private String recipient;
 
-  /** For SIGN_UP_LINK only. */
+  /** For SIGN_UP_LINK and INVITATION_LINK only. */
   @ManyToOne(fetch = FetchType.LAZY)
   @JoinColumn(name = "token_id")
   private EmailVerificationToken token;

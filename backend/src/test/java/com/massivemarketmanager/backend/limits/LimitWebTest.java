@@ -42,7 +42,8 @@ import org.springframework.test.web.servlet.MockMvc;
 /** Which request counts for which limit, and what a refused one gets. New counters for every test. */
 @WebMvcTest(controllers = AuthController.class)
 @Import({SecurityConfig.class, KnownDevices.class, TimeConfig.class})
-@TestPropertySource(properties = "security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==")
+@TestPropertySource(properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==",
+    "app.auth.public-sign-up=open"}) // closed: SignUpByInvitationWebTest
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)

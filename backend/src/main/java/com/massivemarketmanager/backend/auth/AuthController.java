@@ -52,8 +52,11 @@ public class AuthController {
    * database connection are released at once (open-in-view is off), only a timer completes the
    * response later. Waiting with Thread.sleep would let a burst of sign-ups occupy every request
    * thread and stop the whole API.
+   *
+   * <p>While public sign-up is closed (the default) none of this runs: 403 for everyone.
    */
   @PostMapping("/sign-up")
+  @RequiresPublicSignUp
   @Limited(Limit.SIGN_UP)
   public CompletableFuture<ResponseEntity<Void>> signUp(@Valid @RequestBody SignUpRequestDto request) {
     long start = System.nanoTime();

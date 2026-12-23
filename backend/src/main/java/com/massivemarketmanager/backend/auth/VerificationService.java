@@ -33,6 +33,9 @@ import static com.massivemarketmanager.backend.user.AccountStatus.PENDING;
  * is in the owner's inbox and works for the owner, and as soon as none is live, the next sign-up
  * sends one. Mail per address is bounded by {@link #MAX_LIVE_LINKS} per {@link #TOKEN_LIFETIME}
  * (at most 6 a day).
+ *
+ * <p>Invitations (#244, {@link InvitationService}) are links of their own purpose and are confirmed
+ * here in the same way. While public sign-up is closed, only they work.
  */
 @Slf4j
 @Service
@@ -42,7 +45,10 @@ public class VerificationService {
   /** NIST SP 800-63B-4 allows up to 24 h for codes sent by e-mail; shorter limits a leaked link. */
   static final Duration TOKEN_LIFETIME = Duration.ofHours(8);
 
-  /** Live sign-up links per address. */
+  /** The longest time that recommendation allows: an invited person did not just ask for the mail. */
+  static final Duration INVITATION_LIFETIME = Duration.ofHours(24);
+
+  /** Live links per address, sign-up links and invitations counted separately. */
   static final int MAX_LIVE_LINKS = 2;
 
   /** Wrong e-mail addresses entered with one link before it stops working. */
@@ -54,8 +60,12 @@ public class VerificationService {
    */
   static final int MAX_PASSWORD_LOOKUPS = 10;
 
-  /** Tokens are kept this long after creation (for "already confirmed"), then deleted. */
-  static final Duration RETENTION = Duration.ofDays(1);
+  /**
+   * Tokens are kept this long after creation, so the page can say why a link no longer works, then
+   * deleted. An invitation can work until two days after its creation: up to one in the outbox, then
+   * one from sending. Not longer than {@link #UNCONFIRMED_RETENTION}, which would be delayed by it.
+   */
+  static final Duration RETENTION = Duration.ofDays(3);
 
   /**
    * An account that is not confirmed is deleted this long after its first sign-up, but never while
@@ -75,6 +85,7 @@ public class VerificationService {
   private final PasswordEncoder passwordEncoder;
   private final TransactionOperations transactions;
   private final AuthMailOutbox mails;
+  private final PublicSignUp publicSignUp;
   private final Clock clock;
 
   private final ThrottledWarning limitReached =
@@ -94,15 +105,30 @@ public class VerificationService {
       limitReached.occurred("user id " + user.getId());
       return false;
     }
-    var t = new EmailVerificationToken();
-    t.setTokenHash(SecureTokens.sha256Hex(SecureTokens.generate()));
-    t.setPurpose(TokenPurpose.SIGN_UP);
-    t.setUser(user);
-    t.setCreatedAt(now);
-    t.setExpiresAt(now.plus(TOKEN_LIFETIME));
+    var t = newLink(user, TokenPurpose.SIGN_UP, now);
     repo.save(t);
     mails.signUpLink(t);
     return true;
+  }
+
+  /** A link whose token nobody knows yet: it is generated when the mail is sent (AuthMailWorker). */
+  static EmailVerificationToken newLink(User user, TokenPurpose purpose, Instant now) {
+    var t = new EmailVerificationToken();
+    t.setTokenHash(SecureTokens.sha256Hex(SecureTokens.generate()));
+    t.setPurpose(purpose);
+    t.setUser(user);
+    t.setCreatedAt(now);
+    t.setExpiresAt(now.plus(lifetime(purpose)));
+    return t;
+  }
+
+  /** How long a link works, from queueing and again from sending. The mails name the same times. */
+  static Duration lifetime(TokenPurpose purpose) {
+    return switch (purpose) {
+      case SIGN_UP -> TOKEN_LIFETIME;
+      case INVITATION -> INVITATION_LIFETIME;
+      case PASSWORD_RESET -> throw new IllegalArgumentException("not decided yet (#220)");
+    };
   }
 
   /** Live = usable: the same conditions as {@link #problemWith}, so a dead link holds no slot. */
@@ -201,6 +227,7 @@ public class VerificationService {
       fresh.setUsed(true);
       fresh.setUsedAt(now);
       repo.voidOtherTokens(user, TokenPurpose.SIGN_UP, tokenId, now);
+      repo.voidOtherTokens(user, TokenPurpose.INVITATION, tokenId, now);
       refreshTokens.revokeAllByUserId(userId); // none should exist; cheap insurance
       mails.accountActivated(user.getEmail());
       return null;
@@ -228,15 +255,20 @@ public class VerificationService {
     return t.getPasswordLookups() >= MAX_PASSWORD_LOOKUPS;
   }
 
-  /** Why a sign-up link cannot be used now, or null. Codes only for the holder of the link. */
-  private static AuthException problemWith(EmailVerificationToken t, User user, Instant now) {
-    if (t == null || t.getPurpose() != TokenPurpose.SIGN_UP || t.getFailedChecks() >= MAX_FAILED_CHECKS) {
+  /**
+   * Why a sign-up link or an invitation cannot be used now, or null. Codes only for the holder of the
+   * link. A revoked invitation is an INVALID_LINK until the account is confirmed through a later one;
+   * then, like every void link of an active account, it says ALREADY_CONFIRMED.
+   */
+  private AuthException problemWith(EmailVerificationToken t, User user, Instant now) {
+    if (t == null || !(t.getPurpose() == TokenPurpose.SIGN_UP || t.getPurpose() == TokenPurpose.INVITATION)
+        || t.getFailedChecks() >= MAX_FAILED_CHECKS) {
       return new AuthException("INVALID_LINK");
     }
     if (user.getAccountStatus() == ACTIVE && t.isUsed()) {
       return new AuthException("ALREADY_CONFIRMED"); // "sign in instead"
     }
-    if (t.isUsed() || user.getAccountStatus() != PENDING) {
+    if (t.isUsed() || user.getAccountStatus() != PENDING || !publicSignUp.accepts(t.getPurpose())) {
       return new AuthException("INVALID_LINK");
     }
     if (t.getExpiresAt().isBefore(now)) {

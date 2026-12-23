@@ -42,8 +42,12 @@ class VerificationServiceTest {
   private final PwnedPasswords pwned = mock(PwnedPasswords.class);
   private final PasswordEncoder encoder = spy(new BCryptPasswordEncoder(4)); // fast for tests
   private final AuthMailOutbox mails = mock(AuthMailOutbox.class);
-  private final VerificationService service = new VerificationService(
-      repo, users, refreshTokens, new PasswordBlocklist(), pwned, encoder, TransactionOperations.withoutTransaction(), mails, CLOCK);
+  private final VerificationService service = service(PublicSignUp.OPEN);
+
+  private VerificationService service(String publicSignUp) {
+    return new VerificationService(repo, users, refreshTokens, new PasswordBlocklist(), pwned, encoder,
+        TransactionOperations.withoutTransaction(), mails, new PublicSignUp(publicSignUp), CLOCK);
+  }
 
   private Instant now() {
     return CLOCK.instant();
@@ -225,6 +229,29 @@ class VerificationServiceTest {
     token.setPurpose(TokenPurpose.PASSWORD_RESET); // a reset link never confirms a sign-up
     assertThatThrownBy(() -> service.verify("t", EMAIL, NEW_PASSWORD)).hasMessage("INVALID_LINK");
     assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.PENDING);
+  }
+
+  /** #244: closing public sign-up also stops the links it has already sent, but not invitations. */
+  @Test
+  void whilePublicSignUpIsClosedOnlyInvitationsWork() throws AuthException {
+    var closed = service(PublicSignUp.CLOSED);
+    var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);
+    assertThatThrownBy(() -> closed.check("t")).hasMessage("INVALID_LINK");
+    assertThatThrownBy(() -> closed.verify("t", EMAIL, NEW_PASSWORD)).hasMessage("INVALID_LINK");
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.PENDING);
+
+    token.setPurpose(TokenPurpose.INVITATION);
+    closed.check("t");
+    closed.verify("t", EMAIL, NEW_PASSWORD);
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+  }
+
+  /** Whoever confirmed while sign-up was open is still told to sign in. */
+  @Test
+  void aUsedSignUpLinkSaysAlreadyConfirmedAlsoWhileClosed() {
+    link(AccountStatus.ACTIVE, now().plusSeconds(600), true);
+
+    assertThatThrownBy(() -> service(PublicSignUp.CLOSED).check("t")).hasMessage("ALREADY_CONFIRMED");
   }
 
   /** Re-checked under the lock: a second submission that passed the first check fails. */

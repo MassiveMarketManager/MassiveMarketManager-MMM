@@ -75,7 +75,7 @@ services:
       FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
       FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
       FLYWAY_LOCATIONS: filesystem:/flyway/sql
-      # afterMigrate.sql revokes the application role's access to flyway_schema_history
+      # afterMigrate.sql takes rights from the application role (flyway_schema_history, security_events)
       FLYWAY_PLACEHOLDERS_APP_ROLE: ${DB_APP_USER:?set DB_APP_USER in .env}
       FLYWAY_CLEAN_DISABLED: "true"
       FLYWAY_VALIDATE_MIGRATION_NAMING: "true"
@@ -208,6 +208,8 @@ services:
       APP_LIMITS_ALL_SIGN_UPS_BURST: 1000
       APP_LIMITS_ALL_SIGN_UPS_REFILL: 1000
       APP_LIMITS_ALL_SIGN_UPS_PER: 1d
+      # Closed unless .env says "open". The prod service does not take this from .env.
+      APP_AUTH_PUBLIC_SIGN_UP: ${DEV_PUBLIC_SIGN_UP:-closed}
       TZ: ${TZ:-UTC}
       # Spring Cloud Vault
       SPRING_CONFIG_IMPORT: "vault://"
@@ -305,6 +307,9 @@ services:
       # Every connection through the published port arrives from the gateway of backend_mmm_net (see
       # there). Only this address may say who the client is (X-Forwarded-For).
       APP_TRUSTED_PROXY: 10.231.7.1/32
+      # Public sign-up is closed (#244). Set here because an environment variable wins over a value
+      # from Vault: no entry there can open it.
+      APP_AUTH_PUBLIC_SIGN_UP: closed
       TZ: ${TZ:-UTC}
       SPRING_CONFIG_IMPORT: "vault://"
       SPRING_CLOUD_VAULT_URI: http://vault:8200
@@ -323,6 +328,39 @@ services:
     healthcheck: *app-healthcheck
     networks: [ backend_mmm_net, vault_net ]
 
+  # -------- INVITATIONS (dev and prod) --------
+  # One-shot command: bash ops/invitations.sh invite|revoke. Never started by `up`: it has a profile
+  # of its own. It only queues the mail, the running application sends it.
+  invitations:
+    # Docker would record the whole dialogue, including the e-mail address.
+    logging: { driver: none }
+    # The script passes the image the running application was started from. Without the script the
+    # command ends at once: this image does not exist on purpose, and nothing is built or pulled. An
+    # older or newer image could write rows the running application cannot read.
+    image: ${INVITATIONS_IMAGE:-localhost/use-ops-invitations-sh}
+    pull_policy: never
+    profiles: ["invitations"]
+    # No depends_on: it must not start the database or apply migrations. If the database is down or its
+    # schema does not fit, the command says so and ends.
+    # The word "invitations" is part of the entrypoint: whatever follows, it is never the web application.
+    entrypoint: ["java", "-jar", "/opt/app/app.jar", "invitations"]
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+      # The runtime role, like the application. No other secret: no Vault, JWT or mail credentials.
+      SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
+      SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      TZ: ${TZ:-UTC}
+    read_only: true
+    tmpfs: [ /tmp ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
+    ulimits: { core: 0 }
+    restart: "no"
+    networks: [ db_migrate ]
+
 volumes:
   mmm_pgdata:
   vault_data:
@@ -337,7 +375,7 @@ networks:
       config:
         - subnet: 10.231.7.0/24
           gateway: 10.231.7.1
-  # PostgreSQL and the migrate service only; internal: no route to the internet
+  # PostgreSQL, the migrate service and the invitations command only; internal: no route to the internet
   db_migrate:
     name: mmm_db_migrate
     driver: bridge
