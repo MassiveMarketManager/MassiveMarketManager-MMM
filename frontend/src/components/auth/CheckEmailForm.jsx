@@ -36,16 +36,16 @@ export default function CheckEmailForm() {
       makeToast("Request sent", "success")
       setCooldown(RESEND_COOLDOWN)
     } catch (e) {
-      makeToast(e.message, "error")
+      makeToast("Could not send", "error", e.message)
     } finally {
       setLoading(false)
     }
   }
 
-  const makeToast = (message, status) => {
+  const makeToast = (message, status, description) => {
     if (status === "error") {
       toast.error(message, {
-        description: "Please try again",
+        description,
         duration: 5000,
         position: "top-center",
         icon: <XCircle className="h-5 w-5 text-red-500" />

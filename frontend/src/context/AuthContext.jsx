@@ -12,33 +12,40 @@ const AuthContext = createContext(null)
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [sessionError, setSessionError] = useState(null)
 
-  // On mount, try to restore session from a stored access token
-  useEffect(() => {
+  // Restores the session from a stored access token. Only 401 means that the token is no longer
+  // valid. Anything else (no network, 429, 5xx) says nothing about it: the tokens stay, and
+  // ProtectedRoute offers to try again. Otherwise a restart of the server would sign everybody out.
+  const restoreSession = useCallback(async () => {
+    setSessionError(null)
     const token = getAccessToken()
     if (!token) {
       setLoading(false)
       return
     }
 
-    let cancelled = false
-    ;(async () => {
-      try {
-        const me = await apiClient.get("/api/users/me")
-        if (!cancelled) setUser(me)
-      } catch {
-        // Token is invalid/expired — drop it
+    setLoading(true)
+    try {
+      const me = await apiClient.get("/api/users/me")
+      if (getAccessToken() === token) setUser(me)
+    } catch (err) {
+      // Signed in or out in the meantime: this answer is about a token that is no longer in use.
+      if (getAccessToken() !== token) return
+      if (err.status === 401) {
         clearAuthTokens()
-        if (!cancelled) setUser(null)
-      } finally {
-        if (!cancelled) setLoading(false)
+        setUser(null)
+      } else {
+        setSessionError(err)
       }
-    })()
-
-    return () => {
-      cancelled = true
+    } finally {
+      setLoading(false)
     }
   }, [])
+
+  useEffect(() => {
+    restoreSession()
+  }, [restoreSession])
 
   const login = useCallback(async (email, password) => {
     const data = await apiClient.post(
@@ -50,6 +57,7 @@ export function AuthProvider({ children }) {
       accessToken: data.accessToken,
       refreshToken: data.refreshToken,
     })
+    setSessionError(null)
 
     // Prefer the richer /me payload, fall back to what sign-in returned
     try {
@@ -65,11 +73,15 @@ export function AuthProvider({ children }) {
   const logout = useCallback(() => {
     clearAuthTokens()
     setUser(null)
+    setSessionError(null)
   }, [])
 
   const value = {
     user,
     loading,
+    /** The stored session could not be checked (ApiError); null if there is no such problem. */
+    sessionError,
+    restoreSession,
     isAuthenticated: !!user,
     login,
     logout,
