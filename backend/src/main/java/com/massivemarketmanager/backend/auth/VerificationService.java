@@ -7,6 +7,8 @@ import jakarta.security.auth.message.AuthException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,6 +54,16 @@ public class VerificationService {
 
   /** Tokens are kept this long after creation (for "already confirmed"), then deleted. */
   static final Duration RETENTION = Duration.ofDays(1);
+
+  /**
+   * An account that is not confirmed is deleted this long after its first sign-up, but never while
+   * it has a link (kept for {@link #RETENTION}). Its owner may not even know about it: anybody can
+   * enter any address. Signing up again later simply starts over.
+   */
+  static final Duration UNCONFIRMED_RETENTION = Duration.ofDays(3);
+
+  /** Accounts deleted in one run, so the transaction stays short; the rest follows an hour later. */
+  static final int UNCONFIRMED_BATCH = 500;
 
   private final EmailVerificationTokenRepository repo;
   private final UserRepository users;
@@ -235,5 +247,18 @@ public class VerificationService {
   @Transactional
   public void deleteOldTokens() {
     repo.deleteCreatedBefore(clock.instant().minus(RETENTION));
+  }
+
+  /** Separate from {@link #deleteOldTokens}, so a failure of one does not stop the other. */
+  @Scheduled(fixedDelayString = "PT1H", initialDelayString = "PT6M")
+  @Transactional
+  public void deleteUnconfirmedAccounts() {
+    // The same time zone as UserEntityListener, which writes created_at.
+    var before = LocalDateTime.ofInstant(clock.instant().minus(UNCONFIRMED_RETENTION), ZoneId.systemDefault());
+    var ids = users.lockUnconfirmed(before, UNCONFIRMED_BATCH);
+    if (ids.isEmpty()) {
+      return;
+    }
+    log.info("Deleted {} accounts that were never confirmed", users.deleteWithoutLinks(ids));
   }
 }
