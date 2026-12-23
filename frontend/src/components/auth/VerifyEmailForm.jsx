@@ -23,7 +23,7 @@ const MAX_PASSWORD = 128
 const passwordLength = (password) => [...password.normalize("NFC")].length
 
 /**
- * Confirmation page of the sign-up link (#102, design D16): whoever holds the link from the
+ * Confirmation page of the invitation link (#102, design D16): whoever holds the link from the
  * mailbox enters the address it was sent to and chooses the account's password. The token was
  * taken from the URL fragment before the app started (verificationLink.js).
  *
@@ -262,20 +262,19 @@ export default function VerifyEmailForm() {
 const PROBLEMS = {
   MISSING: {
     title: "Open the link from your email",
-    text: "This page needs the link from the confirmation email. If you reloaded the page, open the link from the email again.",
+    text: "This page needs the link from the invitation email. If you reloaded the page, open the link from the email again.",
   },
   ALREADY_CONFIRMED: {
     title: "Already confirmed",
     text: "This email address is already confirmed. You can sign in.",
-    signIn: true,
   },
   LINK_EXPIRED: {
     title: "This link has expired",
-    text: "Sign up again with your email address to get a new link.",
+    text: "Ask the person who invited you for a new invitation.",
   },
   INVALID_LINK: {
     title: "This link cannot be used",
-    text: "Sign up again with your email address to get a new link.",
+    text: "Ask the person who invited you for a new invitation.",
   },
 }
 
@@ -291,15 +290,9 @@ function Problem({ code, navigate }) {
         <CardDescription className="text-md">{p.text}</CardDescription>
       </CardHeader>
       <CardFooter className="flex justify-center pt-10">
-        {p.signIn ? (
-          <Button onClick={() => navigate("/auth/sign-in")} variant="outline" className="text-green-600">
-            Go to Sign In
-          </Button>
-        ) : (
-          <Button onClick={() => navigate("/auth/sign-up")} variant="outline" className="text-green-600">
-            Sign up again
-          </Button>
-        )}
+        <Button onClick={() => navigate("/auth/sign-in")} variant="outline" className="text-green-600">
+          Go to Sign In
+        </Button>
       </CardFooter>
     </>
   )
