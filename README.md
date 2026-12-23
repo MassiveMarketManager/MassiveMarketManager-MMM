@@ -1,127 +1,70 @@
-# MassiveMarketManager - MMM
+# MassiveMarketManager (MMM)
 
-An advanced AI-driven trading system designed for decentralized finance (DeFi).  
-TradingBro integrates **machine learning algorithms**, **deep learning models**, and **audited smart contracts** to enable fully automated spot trading on leading L2 networks (Arbitrum, Base, Optimism).  
+MMM is a web application for automated crypto trading. You choose a strategy and set how much it may lose. MMM then watches the market, uses machine learning to estimate where a price is going in the short term, and buys or sells for you through smart contracts on Arbitrum, Base and Optimism.
 
-The platform combines three core layers:  
-- **Data & Analytics** — continuous ingestion of on-chain market data, calculation of technical indicators, and generation of trading signals.  
-- **Decision & Execution** — ML/DL models for short-term market prediction, integrated with a robust risk-management engine and secure smart-contract execution.  
-- **User Experience** — a modular backend powering a responsive frontend dashboard that provides transparency, performance metrics, and strategy customization.  
+That is the goal, and we are not there yet. Today you can create an account by invitation, sign in and look at a dashboard with sample data. The models are experiments on historical data, and no trades are made.
 
-This architecture allows MMM to operate as a scalable, modular DeFi instrument capable of supporting multiple strategies, adapting to volatile markets, and ensuring security through strict key management and contract audits.
+## How it started
 
----
+MMM started in August 2025. Our exams were over, Bitcoin and Ether were rising fast, and Artem had the idea for a trading bot. He wrote the first concept, the machine learning part and most of the first frontend. Nikolai joined and took over the backend, the documentation and the repository.
 
-## 🔎 What It Does
+We were two students on summer break. Today Nikolai does most of the work, and Artem helps from time to time.
 
-- Collects and analyzes on-chain market data (via The Graph).
-- Uses ML/DL models to predict short-term market movements.
-- Executes trades automatically through audited smart contracts.
-- Applies risk management rules to protect funds.
-- Provides a web dashboard for strategy settings, monitoring, and reporting.
+## What it is planned to do
 
----
+- Collect market data from the blockchain through The Graph.
+- Calculate technical indicators and predict short-term price movements.
+- Open and close trades on Uniswap through smart contracts.
+- Limit the risk of each strategy with fixed rules.
+- Show balances, trades and strategies in a web dashboard, where the user can also change the settings.
 
-## 🛠 Tech Stack
+## Technology
 
-- **Backend:** Java 21, Spring Boot 4, PostgreSQL 16 + TimescaleDB extension, Maven 3.9.x, Lombok, MapStruct, Docker Compose, JUnit 5, GitLab CI/CD / GitHub Actions
-- **Frontend:** React (dashboard for monitoring & control)  
-- **Smart Contracts:** Solidity (execution on Uniswap/DEX)  
-- **ML/AI Core:** Python (ML/DL models, indicators)
+- Backend: Java 25, Spring Boot 4, PostgreSQL 16, Flyway, HashiCorp Vault, Maven, Docker Compose
+- Frontend: React, Vite
+- Machine learning: Python for the models, JavaScript for collecting data and backtesting
+- Smart contracts: Solidity (not in this repository)
+- CI: GitHub Actions
 
----
+## Folders
 
-## 📂 Architecture Overview
+- `backend`: REST API, accounts, database migrations and the Compose file
+- `frontend`: website and dashboard
+- `ml`: scripts for data, models and backtesting
+- `docs`: local setup, invitations, descriptions of the database entities, diagrams and rules for the backend
 
-- **Data Module** — collects and stores candles, indicators.  
-- **ML/AI Module** — trains and runs models for predictions.  
-- **Execution Module** — places and tracks trades via Uniswap adapters.  
-- **Backend API** — REST endpoints for portfolio, strategies, and reporting.  
-- **Frontend Dashboard** — user interface for monitoring and control.  
-- **Database** — stores users, strategies, trades, logs.
+## Roadmap
 
----
+| Release | Planned for | What it brings |
+|---|---|---|
+| 0.2.0 | end of February 2027 | Security: passwords, sign-in, sessions, a log of security events. Registration by invitation. |
+| 0.2.1 | end of March 2027 | Fixes and a clean-up of the database schema. |
+| 0.3.0 | end of April 2027 | Account: password reset, a second factor, a mail when somebody signs in from a new device. |
+| 0.4.0 | mid-June 2027 | Dashboard with real balances, bots and trades instead of sample data, updated live. |
+| 0.5.0 | no date yet | Wallets: linking a wallet and protecting its keys. |
+| Later | no date yet | Market data and indicators, models inside the application, trading with risk limits, an audit of the smart contracts before real money is used. |
 
-## 🚀 Quick Start
+The dates are estimates. The current state is in the [milestones](https://github.com/MassiveMarketManager/MassiveMarketManager-MMM/milestones).
 
-**Requirements:** Docker & Docker Compose  
+## Quick start
 
-1. Clone the repo, copy `backend/env.example` to `backend/.env` and fill in every value.
-   `env.example` explains how to generate each secret; there are no default credentials.
+You need Docker with Docker Compose.
+
+1. Clone the repository, copy `backend/env.example` to `backend/.env` and fill in every empty value. `env.example` explains how to generate each secret. There are no default credentials.
 2. Start the backend with its database, a local dev Vault and a mail catcher:
    ```bash
    cd backend
    docker compose --profile dev up -d --build
    ```
-3. Access:
-   - API: [http://localhost:9000](http://localhost:9000) (bound to `127.0.0.1` only)
-   - Mail: every e-mail of the dev backend (e.g. an invitation) lands in Mailpit at
-     [http://localhost:8025](http://localhost:8025); nothing is sent to real addresses.
-     Take the `token` from the link in the mail and call `POST /api/auth/verify` with the JSON body
-     `{"token": "…", "email": "…", "password": "…"}`. Never put the token into a URL: URLs end up in
-     access logs.
-   - Database: not published on the host; use `docker exec -it mmm_postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB>`
-     (asks for `POSTGRES_PASSWORD`). The application connects as `DB_APP_USER` (data access only),
-     the `migrate` service as `DB_OWNER_USER`; the superuser cannot log in over the network.
-   - Frontend: see [`frontend/README.md`](frontend/README.md)
+3. The API is at [http://localhost:9000](http://localhost:9000). All mail of the dev backend lands in Mailpit at [http://localhost:8025](http://localhost:8025), and nothing is sent to real addresses.
 
-Accounts are created by invitation; public sign-up is closed (for local development,
-`DEV_PUBLIC_SIGN_UP=open` in `backend/.env` opens it). While the application is running, in dev or prod:
+More about the setup:
 
-```bash
-cd backend
-bash ops/invitations.sh invite   # or: revoke
-```
+- [Invitations](docs/backend/invitations.md): how to create the first account
+- [Local setup](docs/backend/local_setup.md): Compose, database, roles and migrations
+- [CONTRIBUTING.md](CONTRIBUTING.md): frontend, tests, branches and pull requests
 
-The command asks for the e-mail address and for a confirmation. Type the address there; never pass it
-as an argument or through `echo`, or it stays in the history of your shell. The link in the mail is
-valid for 24 hours, and an invitation can be revoked until it is used. Exit codes: 0 done, 1 failed,
-2 wrong usage or address, 4 not confirmed, 5 nothing changed (the message says why).
+## Security
 
-The command only queues the mail. If the mail server does not accept it, the application tries again for
-about an hour and a half; after the last attempt the invitation is void, and only the application log says
-so ("Gave up sending an auth e-mail", without the address). If no mail arrives, look there and invite
-again. If the log says nothing, the mail was accepted: check the address and the mail provider.
-
-The database schema is created and changed only by Flyway migrations in
-`backend/src/main/resources/db/migration`. The one-shot `migrate` service applies them and exits
-before the backend starts; if a migration fails, the backend is not started (`docker compose logs
-migrate` shows why). The backend itself has no DDL rights; Hibernate only validates the schema.
-
-The database roles are created by `backend/ops/db/init` only when the data volume is empty. A local
-database created before the separate roles (or before Flyway) were introduced therefore has neither
-the roles nor the right table owner, and the backend cannot log in to it. There is no in-place
-upgrade: recreate it once with `docker compose --profile dev down -v` (this deletes the local data),
-after adding the `DB_OWNER_*` and `DB_APP_*` variables from `backend/env.example` to `backend/.env`.
-
-The backend runs only through compose. PostgreSQL and Vault publish no host ports and Vault is
-addressed as `vault:8200` on the compose network, so `./mvnw spring-boot:run` or a run from the IDE
-is not supported.
-
----
-
-## 🧭 Roadmap (Indicative)
-
-- **Phase 1:** Core architecture, DB schema, Docker setup  
-- **Phase 2:** Data ingestion + technical indicators  
-- **Phase 3:** ML/DL research & integration  
-- **Phase 4:** Trade execution with risk rules  
-- **Phase 5:** Dashboard & API for monitoring  
-- **Phase 6:** Security, audits, performance tuning  
-
----
-
-## 👥 Team
-
-- **Smart Contracts Developer** — Artem Zagorskyi/Nikolai Milenko - Solidity, Ethers.js/Hardhat  
-- **ML/AI Engineer** - Artem Zagorskyi — market data modeling, training pipelines  
-- **Backend Developer** - Nikolai Milenko — Spring Boot, API, persistence  
-- **Frontend Developer** - Artem Zagorskyi/Nikolai Milenko — dashboard, UX/UI  
-
----
-
-## 🔐 Security Notes
-
-- No private keys or secrets are stored in Git.  
-- API keys, seed phrases, and sensitive configs must be provided via environment variables or secret managers.  
-- Smart contracts undergo audits and use trusted libraries.
+- Never commit private keys, passwords or other secrets.
+- API keys, seed phrases and other sensitive settings are passed through environment variables or a secret manager.
