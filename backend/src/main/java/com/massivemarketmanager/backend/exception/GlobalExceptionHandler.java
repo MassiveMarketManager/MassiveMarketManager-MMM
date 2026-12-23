@@ -50,6 +50,10 @@ public class GlobalExceptionHandler {
   @ExceptionHandler({BindException.class, HttpMessageNotReadableException.class,
       HandlerMethodValidationException.class, MethodArgumentTypeMismatchException.class})
   public void handleInvalidRequest(HttpServletResponse response) throws IOException {
-    response.sendError(HttpStatus.BAD_REQUEST.value());
+    // Committed: the client stopped sending, Tomcat has already closed the connection. Answering
+    // would throw, and Spring would log a stack trace for every such connection (20 KB each).
+    if (!response.isCommitted()) {
+      response.sendError(HttpStatus.BAD_REQUEST.value());
+    }
   }
 }

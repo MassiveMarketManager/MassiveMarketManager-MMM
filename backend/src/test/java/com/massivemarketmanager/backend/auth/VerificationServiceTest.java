@@ -136,6 +136,22 @@ class VerificationServiceTest {
     assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
   }
 
+  /** A busy server (503) must not use up the link: ten retries would kill it. */
+  @Test
+  void aBusyServerUsesUpNothing() throws AuthException {
+    var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);
+    org.mockito.Mockito.doThrow(new PasswordHashingBusyException()).when(encoder).encode(NEW_PASSWORD);
+    for (int i = 0; i <= VerificationService.MAX_PASSWORD_LOOKUPS; i++) {
+      assertThatThrownBy(() -> service.verify("t", EMAIL, NEW_PASSWORD)).isInstanceOf(PasswordHashingBusyException.class);
+    }
+    assertThat(token.getPasswordLookups()).isZero();
+    org.mockito.Mockito.verifyNoInteractions(pwned);
+
+    org.mockito.Mockito.doCallRealMethod().when(encoder).encode(NEW_PASSWORD);
+    service.verify("t", EMAIL, NEW_PASSWORD);
+    assertThat(token.getUser().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
+  }
+
   @Test
   void afterTenLookupsTheLinkIsDead() {
     var token = link(AccountStatus.PENDING, now().plusSeconds(600), false);

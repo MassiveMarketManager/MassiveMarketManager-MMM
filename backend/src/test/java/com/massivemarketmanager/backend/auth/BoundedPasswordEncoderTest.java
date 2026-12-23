@@ -28,7 +28,7 @@ class BoundedPasswordEncoderTest {
   }
 
   /** Holds every hash until released and records how many ran at the same time. */
-  private static final class SlowEncoder implements PasswordEncoder {
+  private static class SlowEncoder implements PasswordEncoder {
     final CountDownLatch release = new CountDownLatch(1);
     final AtomicInteger running = new AtomicInteger();
     final AtomicInteger most = new AtomicInteger();
@@ -187,6 +187,49 @@ class BoundedPasswordEncoderTest {
       Thread.interrupted();
     }
     slow.release.countDown();
+  }
+
+  /** On a virtual thread a hash would block the carrier thread, and with it all other requests. */
+  @Test
+  void hashesOnPlatformThreadsOfItsOwn() throws Exception {
+    var usedThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+    var spying = new SlowEncoder() {
+      @Override
+      public String encode(CharSequence raw) {
+        usedThread.set(Thread.currentThread());
+        return "hash";
+      }
+    };
+    var encoder = new BoundedPasswordEncoder(spying, 1, 5, Duration.ofSeconds(5));
+
+    Thread.ofVirtual().start(() -> encoder.encode("pw")).join(5000);
+
+    assertThat(usedThread.get().isVirtual()).isFalse();
+    assertThat(usedThread.get().getName()).startsWith("password-hash-");
+  }
+
+  /** The CPU stays busy although nobody waits for the result any more: the slot must stay taken. */
+  @Test
+  void aCallerThatGivesUpDoesNotFreeTheSlotEarly() throws Exception {
+    var slow = new SlowEncoder();
+    var encoder = new BoundedPasswordEncoder(slow, 1, 0, Duration.ofMillis(50));
+    var impatient = Thread.ofVirtual().start(() -> {
+      try {
+        encoder.encode("pw");
+      } catch (PasswordHashingBusyException _) {
+        // expected after the interrupt
+      }
+    });
+    eventually(() -> slow.running.get() == 1);
+    impatient.interrupt();
+    impatient.join(5000);
+    assertThat(impatient.isAlive()).isFalse();
+
+    assertThatThrownBy(() -> encoder.encode("pw")).isInstanceOf(PasswordHashingBusyException.class);
+    slow.release.countDown();
+    eventually(() -> slow.running.get() == 0);
+    assertThat(encoder.encode("pw")).isEqualTo("hash");
+    assertThat(slow.most).hasValue(1);
   }
 
   @Test
