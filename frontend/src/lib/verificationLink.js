@@ -1,4 +1,4 @@
-// The confirmation link from the sign-up mail is /auth/verify#token=<token>. The token is in the
+// The confirmation link from the invitation mail is /auth/verify#token=<token>. The token is in the
 // fragment, so the browser never sends it to any server (logs, Referer). It is moved into memory
 // and removed from the address bar before the app starts, so it is not left in the history, in
 // bookmarks or in a shared screenshot, and no script that runs later can read it from the URL.

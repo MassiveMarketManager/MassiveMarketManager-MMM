@@ -30,7 +30,7 @@ const ArrowLine = ({ className = "w-16 h-16 text-gray-400 dark:text-gray-600" })
 
 export function QuickStart() {
   const steps = [
-    { icon: User,       title: "Sign Up",     description: "Create account in 1 minute" },
+    { icon: User,       title: "Get Invited", description: "Accounts are created by invitation" },
     { icon: CreditCard, title: "Get Access",  description: "Subscribe or use 14-day trial" },
     { icon: Settings,   title: "5-min Setup", description: "Quick configuration: Connect Wallet, Set up Strategy" },
     { icon: TrendingUp, title: "Earn Profit", description: "Launch and watch earnings grow" },

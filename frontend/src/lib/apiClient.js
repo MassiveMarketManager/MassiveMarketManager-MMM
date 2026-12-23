@@ -27,8 +27,8 @@ export function clearAuthTokens() {
  */
 const ERROR_MESSAGES = {
   INVALID_CREDENTIALS: "Wrong email or password.",
-  INVALID_LINK: "This link cannot be used. Sign up again with your email address to get a new one.",
-  LINK_EXPIRED: "This link has expired. Sign up again with your email address to get a new one.",
+  INVALID_LINK: "This link cannot be used. Ask the person who invited you for a new invitation.",
+  LINK_EXPIRED: "This link has expired. Ask the person who invited you for a new invitation.",
   ALREADY_CONFIRMED: "This email address is already confirmed. You can sign in.",
   INVALID_LINK_OR_EMAIL: "This is not the email address this link was sent to.",
   PASSWORD_COMPROMISED: "This password is easy to guess or has appeared in a data breach. Please choose another one.",
@@ -49,7 +49,6 @@ function tryAgain(retryAfter) {
 }
 
 function messageFor(status, code, retryAfter) {
-  if (code === "SIGN_UP_CLOSED") return `Sign-up is closed at the moment. ${tryAgain(retryAfter)}`
   if (status === 429) return `Too many attempts. ${tryAgain(retryAfter)}`
   return ERROR_MESSAGES[code] ?? messageForStatus(status)
 }
