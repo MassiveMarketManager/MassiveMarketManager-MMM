@@ -135,6 +135,17 @@
       <artifactId>testcontainers-postgresql</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Limits (#102): token buckets that count correctly under parallel requests, kept in a map of
+         bounded size. Bucket4j is not managed by the Spring Boot BOM, Caffeine is. -->
+    <dependency>
+      <groupId>com.bucket4j</groupId>
+      <artifactId>bucket4j_jdk17-core</artifactId>
+      <version>8.23.0</version>
+    </dependency>
+    <dependency>
+      <groupId>com.github.ben-manes.caffeine</groupId>
+      <artifactId>caffeine</artifactId>
+    </dependency>
     <!-- Argon2id for Argon2PasswordEncoder (Spring Security has no implementation of its own).
          Not managed by the Spring Boot BOM: Dependabot keeps the version current. -->
     <dependency>

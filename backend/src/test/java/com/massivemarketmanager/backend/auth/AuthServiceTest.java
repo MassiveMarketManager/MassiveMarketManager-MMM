@@ -14,6 +14,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.LimitProps;
+import com.massivemarketmanager.backend.limits.Limiter;
+import com.massivemarketmanager.backend.limits.SignInGuard;
+import com.massivemarketmanager.backend.limits.TooManyAttemptsException;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
@@ -44,12 +49,16 @@ class AuthServiceTest {
   private final AuthMailOutbox mails = mock(AuthMailOutbox.class);
   private final TokenService tokenService = mock(TokenService.class);
   private final PasswordEncoder encoder = spy(new BCryptPasswordEncoder(4));
+  private static final String CLIENT = "203.0.113.7";
+  private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+  private final SignInGuard guard = new SignInGuard(new Limiter(LimitProps.defaults(), clock), LimitProps.defaults(), clock);
+  private final KnownDevices devices = new KnownDevices("dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", clock);
   private AuthService service;
 
   @BeforeEach
   void setUp() {
     service = new AuthService(users, new UserMapperImpl(), encoder, tokenService,
-        verification, mails, TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC));
+        verification, guard, devices, mails, TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC));
     service.initDummyHash();
     when(verification.issueLink(any())).thenReturn(true);
     when(users.tryLockSignUp(anyString())).thenReturn(true);
@@ -167,7 +176,7 @@ class AuthServiceTest {
     issuesTokens();
     org.mockito.Mockito.doReturn(true).when(encoder).upgradeEncoding(checked);
 
-    service.signIn(new SignInRequestDto(EMAIL, "right password"));
+    service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null);
 
     verify(users).replacePasswordHash(eq(1L), eq(checked), org.mockito.ArgumentMatchers.argThat(
         upgraded -> !upgraded.equals(checked) && encoder.matches("right password", upgraded)));
@@ -182,8 +191,80 @@ class AuthServiceTest {
     org.mockito.Mockito.doReturn(true).when(encoder).upgradeEncoding(checked);
     org.mockito.Mockito.doThrow(new PasswordHashingBusyException()).when(encoder).encode("right password");
 
-    assertThat(service.signIn(new SignInRequestDto(EMAIL, "right password")).accessToken()).isEqualTo("a");
+    assertThat(service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null).tokens().accessToken()).isEqualTo("a");
     verify(users, never()).replacePasswordHash(any(), any(), any());
+  }
+
+  private void wrongPasswords(int count) {
+    for (int i = 0; i < count; i++) {
+      assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "wrong password"), CLIENT, null))
+          .hasMessage("INVALID_CREDENTIALS");
+    }
+  }
+
+  @Test
+  void afterFiveWrongPasswordsEvenTheRightOneHasToWaitAndIsNotChecked() {
+    existing(AccountStatus.ACTIVE, "right password");
+    wrongPasswords(5);
+    org.mockito.Mockito.clearInvocations(encoder);
+
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null))
+        .isInstanceOf(TooManyAttemptsException.class);
+    verify(encoder, never()).matches(any(), any());
+  }
+
+  /** D10: a neighbour behind the same address uses up the attempts, the owner's own device still gets in. */
+  @Test
+  void theOwnersDeviceGetsInAlthoughOthersUsedUpTheAttempts() throws AuthException {
+    var owner = existing(AccountStatus.ACTIVE, "right password");
+    issuesTokens();
+    String cookie = service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null).device();
+    wrongPasswords(5);
+
+    assertThat(service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, cookie).tokens()).isNotNull();
+    owner.setPasswordHash(encoder.encode("a changed password")); // ends every known device
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "a changed password"), CLIENT, cookie))
+        .isInstanceOf(TooManyAttemptsException.class);
+  }
+
+  @Test
+  void theRightPasswordStartsTheCountAgain() throws AuthException {
+    existing(AccountStatus.ACTIVE, "right password");
+    issuesTokens();
+    for (int round = 0; round < 3; round++) {
+      wrongPasswords(4);
+      service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null);
+    }
+  }
+
+  @Test
+  void aBusyServerDoesNotCountAsAWrongPassword() {
+    existing(AccountStatus.ACTIVE, "right password");
+    org.mockito.Mockito.doThrow(new PasswordHashingBusyException()).when(encoder).matches(eq("wrong password"), any());
+    for (int i = 0; i < 30; i++) {
+      assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "wrong password"), CLIENT, null))
+          .isInstanceOf(PasswordHashingBusyException.class);
+    }
+    org.mockito.Mockito.doReturn(false).when(encoder).matches(eq("wrong password"), any());
+
+    wrongPasswords(5);
+  }
+
+  /** The cookie is bound to the stored hash, which has just been replaced by a stronger one. */
+  @Test
+  void theDeviceStaysKnownWhenItsSignInUpgradedTheHash() throws AuthException {
+    var owner = existing(AccountStatus.ACTIVE, "right password");
+    issuesTokens();
+    org.mockito.Mockito.doReturn(true).when(encoder).upgradeEncoding(owner.getPasswordHash());
+    var stored = new java.util.concurrent.atomic.AtomicReference<String>();
+    when(users.replacePasswordHash(any(), any(), any())).thenAnswer(inv -> {
+      stored.set(inv.getArgument(2));
+      return 1;
+    });
+
+    String cookie = service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null).device();
+
+    assertThat(devices.isKnown(cookie, User.builder().id(1L).passwordHash(stored.get()).build())).isTrue();
   }
 
   /** At the limit every address is refused alike: unknown, pending, active, blocked. */
@@ -192,7 +273,7 @@ class AuthServiceTest {
     var holds = new java.util.concurrent.CountDownLatch(1);
     var release = new java.util.concurrent.CountDownLatch(1);
     var full = new BoundedPasswordEncoder(encoder, 1, 0, java.time.Duration.ZERO);
-    var limited = new AuthService(users, new UserMapperImpl(), full, tokenService, verification, mails,
+    var limited = new AuthService(users, new UserMapperImpl(), full, tokenService, verification, guard, devices, mails,
         TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC));
     limited.initDummyHash();
     org.mockito.Mockito.doAnswer(inv -> {
@@ -203,11 +284,11 @@ class AuthServiceTest {
     var other = Thread.ofVirtual().start(() -> full.encode("occupies the slot"));
     assertThat(holds.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     try {
-      assertThatThrownBy(() -> limited.signIn(new SignInRequestDto("nobody@example.com", "any password")))
+      assertThatThrownBy(() -> limited.signIn(new SignInRequestDto("nobody@example.com", "any password"), CLIENT, null))
           .isInstanceOf(PasswordHashingBusyException.class);
       for (AccountStatus status : AccountStatus.values()) {
         existing(status, status == AccountStatus.PENDING ? null : "right password");
-        assertThatThrownBy(() -> limited.signIn(new SignInRequestDto(EMAIL, "right password")))
+        assertThatThrownBy(() -> limited.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null))
             .as(status.name()).isInstanceOf(PasswordHashingBusyException.class);
       }
     } finally {
@@ -227,9 +308,9 @@ class AuthServiceTest {
     existing(AccountStatus.ACTIVE, "right password");
     org.mockito.Mockito.clearInvocations(encoder);
 
-    assertThatThrownBy(() -> service.signIn(new SignInRequestDto("nobody@example.com", "whatever pw")))
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto("nobody@example.com", "whatever pw"), CLIENT, null))
         .isInstanceOf(AuthException.class).hasMessage("INVALID_CREDENTIALS");
-    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "wrong password")))
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "wrong password"), CLIENT, null))
         .isInstanceOf(AuthException.class).hasMessage("INVALID_CREDENTIALS");
 
     verify(encoder, times(2)).matches(any(), any());
@@ -240,7 +321,7 @@ class AuthServiceTest {
     existing(AccountStatus.PENDING, null);
     org.mockito.Mockito.clearInvocations(encoder);
 
-    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "any password")))
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "any password"), CLIENT, null))
         .isInstanceOf(AuthException.class).hasMessage("INVALID_CREDENTIALS");
     verify(encoder, times(1)).matches(any(), any());
   }
@@ -249,7 +330,7 @@ class AuthServiceTest {
   void aPendingAccountWithAStoredHashStillCannotSignIn() {
     existing(AccountStatus.PENDING, "known password");
 
-    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "known password")))
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "known password"), CLIENT, null))
         .isInstanceOf(AuthException.class).hasMessage("INVALID_CREDENTIALS");
   }
 
@@ -258,9 +339,9 @@ class AuthServiceTest {
   void statusIsHiddenWithoutThePassword(AccountStatus status) {
     existing(status, "right password");
 
-    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "wrong password")))
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "wrong password"), CLIENT, null))
         .isInstanceOf(AuthException.class).hasMessage("INVALID_CREDENTIALS");
-    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password")))
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null))
         .isInstanceOf(AuthException.class).hasMessageStartingWith("ACCOUNT_");
   }
 }

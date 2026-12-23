@@ -1,6 +1,8 @@
 package com.massivemarketmanager.backend.exception;
 
 import com.massivemarketmanager.backend.auth.PasswordHashingBusyException;
+import com.massivemarketmanager.backend.auth.SignUpClosedException;
+import com.massivemarketmanager.backend.limits.TooManyAttemptsException;
 import jakarta.security.auth.message.AuthException;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpHeaders;
@@ -28,6 +30,26 @@ public class GlobalExceptionHandler {
     return ResponseEntity
         .status(status)
         .body(Map.of("error", ex.getMessage()));
+  }
+
+  /** Never says which limit it was, nor anything about the address. */
+  @ExceptionHandler(TooManyAttemptsException.class)
+  public ResponseEntity<Map<String, String>> handleTooManyAttempts(TooManyAttemptsException ex) {
+    return ResponseEntity
+        .status(HttpStatus.TOO_MANY_REQUESTS)
+        .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.retryAfterSeconds()))
+        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+        .body(Map.of("error", "TOO_MANY_ATTEMPTS"));
+  }
+
+  /** The same for every address, so not a 202 that promises a mail nobody sends. */
+  @ExceptionHandler(SignUpClosedException.class)
+  public ResponseEntity<Map<String, String>> handleSignUpClosed(SignUpClosedException ex) {
+    return ResponseEntity
+        .status(HttpStatus.SERVICE_UNAVAILABLE)
+        .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.retryAfterSeconds()))
+        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+        .body(Map.of("error", "SIGN_UP_CLOSED"));
   }
 
   /** Same answer for every address and password: it depends only on the load. */

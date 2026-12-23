@@ -31,7 +31,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * {@code server.tomcat.connection-timeout}; one that sends a byte now and then would get around it.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
+@Order(Ordered.HIGHEST_PRECEDENCE + 1) // after RequestLimitFilter
 public class RequestBodySizeFilter extends OncePerRequestFilter {
 
   static final int MAX_BODY_BYTES = 8 * 1024;

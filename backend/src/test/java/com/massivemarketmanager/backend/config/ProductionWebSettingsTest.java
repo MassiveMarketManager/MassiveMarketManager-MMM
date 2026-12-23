@@ -39,7 +39,7 @@ import org.springframework.test.web.servlet.MockMvc;
  * token. Guards against settings that silently stop working, e.g. renamed property keys.
  */
 @WebMvcTest(controllers = AuthController.class)
-@Import(SecurityConfig.class)
+@Import({SecurityConfig.class, com.massivemarketmanager.backend.limits.Limiter.class, TimeConfig.class})
 // Spring Security and springdoc are not part of the @WebMvcTest slice in Spring Boot 4.
 @ImportAutoConfiguration({
     SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,

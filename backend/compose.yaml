@@ -188,6 +188,13 @@ services:
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       SERVER_PORT: 9000
+      # Every connection through the published port arrives from the gateway of backend_mmm_net (see
+      # there). Only this address may say who the client is (X-Forwarded-For).
+      APP_TRUSTED_PROXY: 10.231.7.1/32
+      # Dev only: 20 sign-ups a day (the real mail quota) would get in the way.
+      APP_LIMITS_ALL_SIGN_UPS_BURST: 1000
+      APP_LIMITS_ALL_SIGN_UPS_REFILL: 1000
+      APP_LIMITS_ALL_SIGN_UPS_PER: 1d
       TZ: ${TZ:-UTC}
       # Spring Cloud Vault
       SPRING_CONFIG_IMPORT: "vault://"
@@ -280,6 +287,9 @@ services:
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       SERVER_PORT: 9000
+      # Every connection through the published port arrives from the gateway of backend_mmm_net (see
+      # there). Only this address may say who the client is (X-Forwarded-For).
+      APP_TRUSTED_PROXY: 10.231.7.1/32
       TZ: ${TZ:-UTC}
       SPRING_CONFIG_IMPORT: "vault://"
       SPRING_CLOUD_VAULT_URI: http://vault:8200
@@ -306,6 +316,12 @@ networks:
   backend_mmm_net:
     name: backend_mmm_net
     driver: bridge
+    # Fixed: the backend trusts exactly this gateway (APP_TRUSTED_PROXY). With an address chosen by
+    # Docker it could silently change, and all clients would share one set of limits.
+    ipam:
+      config:
+        - subnet: 10.231.7.0/24
+          gateway: 10.231.7.1
   # PostgreSQL and the migrate service only; internal: no route to the internet
   db_migrate:
     name: mmm_db_migrate

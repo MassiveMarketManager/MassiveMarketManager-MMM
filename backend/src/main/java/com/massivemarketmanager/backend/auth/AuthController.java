@@ -1,9 +1,15 @@
 package com.massivemarketmanager.backend.auth;
 
 
+import com.massivemarketmanager.backend.limits.ClientAddress;
+import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.Limit;
+import com.massivemarketmanager.backend.limits.Limited;
+import com.massivemarketmanager.backend.limits.Limiter;
 import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.UserResponseDto;
 import jakarta.security.auth.message.AuthException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -12,6 +18,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -24,6 +31,7 @@ public class AuthController {
   private final AuthService authService;
   private final VerificationService verificationService;
   private final CurrentUserService currentUserService;
+  private final Limiter limiter;
 
   /**
    * Shortest time a sign-up takes to answer (application.properties). A new address costs a few
@@ -45,8 +53,15 @@ public class AuthController {
    * thread and stop the whole API.
    */
   @PostMapping("/sign-up")
+  @Limited(Limit.SIGN_UP)
   public CompletableFuture<ResponseEntity<Void>> signUp(@Valid @RequestBody SignUpRequestDto request) {
     long start = System.nanoTime();
+    // Before anything depends on the address: every accepted sign-up counts, also for addresses
+    // that get no mail. Otherwise the limit would tell which addresses have an account.
+    Duration closedFor = limiter.tryTakeSignUp();
+    if (!closedFor.isZero()) {
+      return CompletableFuture.failedFuture(new SignUpClosedException(closedFor));
+    }
     try {
       authService.register(request);
     } catch (RuntimeException e) {
@@ -74,6 +89,7 @@ public class AuthController {
    * account's e-mail address and the new password. See VerificationService.verify.
    */
   @PostMapping("/verify")
+  @Limited(Limit.VERIFY)
   public ResponseEntity<Void> verify(@Valid @RequestBody VerifyRequest request) throws AuthException {
     verificationService.verify(request.token(), request.email(), request.password());
     return ResponseEntity.noContent().build();
@@ -81,6 +97,7 @@ public class AuthController {
 
   /** 204 when the link can be used, otherwise the reason (expired, already confirmed, invalid). */
   @PostMapping("/verify/check")
+  @Limited(Limit.VERIFY)
   public ResponseEntity<Void> checkVerificationLink(@Valid @RequestBody VerifyCheckRequest request)
       throws AuthException {
     verificationService.check(request.token());
@@ -88,14 +105,21 @@ public class AuthController {
   }
 
   @PostMapping("/sign-in")
-  public ResponseEntity<AuthResponseDto> signIn(@Valid @RequestBody SignInRequestDto request) throws AuthException {
-    AuthResponseDto body = authService.signIn(request);
+  @Limited(Limit.SIGN_IN)
+  public ResponseEntity<AuthResponseDto> signIn(@Valid @RequestBody SignInRequestDto request, HttpServletRequest http,
+      @CookieValue(name = KnownDevices.COOKIE, required = false) String device) throws AuthException {
+    var result = authService.signIn(request, ClientAddress.of(http), device);
+    // Sent back only to this endpoint and unreadable for scripts.
+    var cookie = ResponseCookie.from(KnownDevices.COOKIE, result.device())
+        .httpOnly(true).secure(true).sameSite("Strict").path("/api/auth/sign-in").maxAge(KnownDevices.LIFETIME).build();
     return ResponseEntity.ok()
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
-        .body(body);
+        .header(HttpHeaders.SET_COOKIE, cookie.toString())
+        .body(result.tokens());
   }
 
   @PostMapping("/refresh")
+  @Limited(Limit.REFRESH)
   public ResponseEntity<AuthResponseDto> refresh(@Valid @RequestBody RefreshRequestDto request) throws AuthException {
     AuthResponseDto body = authService.refresh(request.refreshToken());
     return ResponseEntity.ok()
@@ -104,6 +128,7 @@ public class AuthController {
   }
 
   @PostMapping("/logout")
+  @Limited(Limit.REFRESH)
   public ResponseEntity<Void> logout(@Valid @RequestBody RefreshRequestDto request) {
     authService.logout(request.refreshToken());
     return ResponseEntity.noContent().build();

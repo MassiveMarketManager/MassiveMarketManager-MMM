@@ -1,5 +1,8 @@
 package com.massivemarketmanager.backend.auth;
 
+import com.massivemarketmanager.backend.limits.ClientAddress;
+import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.user.*;
 import jakarta.annotation.PostConstruct;
 import jakarta.security.auth.message.AuthException;
@@ -27,6 +30,8 @@ public class AuthService {
   private final PasswordEncoder passwordEncoder;
   private final TokenService tokenService;
   private final VerificationService verificationService;
+  private final SignInGuard signInGuard;
+  private final KnownDevices knownDevices;
 
   private final AuthMailOutbox mails;
   private final TransactionOperations transactions;
@@ -131,7 +136,19 @@ public class AuthService {
     }
   }
 
-  public AuthResponseDto signIn(@Valid SignInRequestDto request) throws AuthException {
+  /** @param device new value of the {@link KnownDevices} cookie */
+  public record SignIn(AuthResponseDto tokens, String device) {
+    @Override
+    public String toString() {
+      return "SignIn[<redacted>]";
+    }
+  }
+
+  /**
+   * @param client see {@link ClientAddress}
+   * @param device value of the {@link KnownDevices} cookie, may be null
+   */
+  public SignIn signIn(@Valid SignInRequestDto request, String client, String device) throws AuthException {
     final String email = EmailAddresses.normalize(request.email());
     final String rawPassword = request.password() == null ? "" : request.password();
 
@@ -140,16 +157,25 @@ public class AuthService {
     // password and answer the same. Blocked and deleted accounts may say so after the right
     // password: only their owner knows it.
     var userOpt = userRepository.findByEmail(email);
+    Long knownTo = userOpt.filter(u -> knownDevices.isKnown(device, u)).map(User::getId).orElse(null);
+    var attempt = signInGuard.start(client, email, knownTo); // counted before the password is checked
     String hashToCheck = userOpt
         .filter(u -> u.getAccountStatus() != PENDING && u.getPasswordHash() != null)
         .map(User::getPasswordHash)
         .orElse(dummyHash);
-    boolean passwordMatches = passwordEncoder.matches(rawPassword, hashToCheck);
+    boolean passwordMatches;
+    try {
+      passwordMatches = passwordEncoder.matches(rawPassword, hashToCheck);
+    } catch (PasswordHashingBusyException e) {
+      attempt.undo();
+      throw e;
+    }
     if (!passwordMatches || hashToCheck == dummyHash) {
       throw new AuthException("INVALID_CREDENTIALS");
     }
 
     var user = userOpt.get();
+    attempt.succeeded(user.getId());
 
     if (user.getAccountStatus() == BLOCKED)     throw new AuthException("ACCOUNT_BLOCKED");
     // TODO: add processing logic if profile is safe-deleted
@@ -159,7 +185,7 @@ public class AuthService {
       upgradeHash(user, rawPassword);
     }
 
-    return issueTokens(user);
+    return new SignIn(issueTokens(user), knownDevices.issue(user));
   }
 
   /**
@@ -170,8 +196,11 @@ public class AuthService {
   private void upgradeHash(User user, String rawPassword) {
     try {
       String upgraded = passwordEncoder.encode(rawPassword);
-      transactions.executeWithoutResult(status ->
+      Integer replaced = transactions.execute(status ->
           userRepository.replacePasswordHash(user.getId(), user.getPasswordHash(), upgraded));
+      if (replaced != null && replaced == 1) {
+        user.setPasswordHash(upgraded); // the device cookie is bound to the stored hash
+      }
     } catch (PasswordHashingBusyException _) {
       // The password was right: sign in now, upgrade next time.
     }

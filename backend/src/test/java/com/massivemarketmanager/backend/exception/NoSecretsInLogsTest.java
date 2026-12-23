@@ -8,6 +8,8 @@ import com.massivemarketmanager.backend.auth.AuthService;
 import com.massivemarketmanager.backend.auth.TokenService;
 import com.massivemarketmanager.backend.auth.VerificationService;
 import com.massivemarketmanager.backend.config.SecurityConfig;
+import com.massivemarketmanager.backend.config.TimeConfig;
+import com.massivemarketmanager.backend.limits.Limiter;
 import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.UserRepository;
 import org.junit.jupiter.api.Test;
@@ -31,7 +33,7 @@ import org.springframework.test.web.servlet.MockMvc;
  * verification the rejected value is the user's password. Uses the real application.properties.
  */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, GlobalExceptionHandler.class})
+@Import({SecurityConfig.class, GlobalExceptionHandler.class, Limiter.class, TimeConfig.class})
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
 @TestPropertySource(
