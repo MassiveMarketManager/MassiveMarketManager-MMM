@@ -1,7 +1,6 @@
 package com.massivemarketmanager.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 
@@ -17,7 +16,6 @@ import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,7 +34,6 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Import;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -150,19 +147,19 @@ class UnconfirmedAccountsPostgresTest extends PostgresTestDatabase {
     assertThat(users.findById(id).orElseThrow().getAccountStatus()).isEqualTo(AccountStatus.ACTIVE);
   }
 
-  /** Accounts with a link must not use up the places of a batch, or nothing else would ever be deleted. */
   @Test
-  void onlyAccountsWithoutLinksAreSelectedAndNoMoreThanTheBatch() {
+  void onlyAccountsWithoutLinksAreSelectedOneAfterTheOther() {
     String withLink = address();
-    Long first = account(withLink, OLD);
+    account(withLink, OLD);
     authService.register(new SignUpRequestDto(withLink));
     Long second = account(address(), OLD);
     Long third = account(address(), OLD);
     var before = LocalDateTime.now().minusDays(3);
 
     transactions.executeWithoutResult(s -> {
-      assertThat(users.lockUnconfirmed(before, 1)).containsExactly(second);
-      assertThat(users.lockUnconfirmed(before, 10)).containsExactly(second, third).doesNotContain(first);
+      assertThat(users.lockNextUnconfirmed(0, before)).contains(second);
+      assertThat(users.lockNextUnconfirmed(second, before)).contains(third);
+      assertThat(users.lockNextUnconfirmed(third, before)).isEmpty();
     });
   }
 
@@ -173,25 +170,33 @@ class UnconfirmedAccountsPostgresTest extends PostgresTestDatabase {
     Long id = account(email, OLD);
     authService.register(new SignUpRequestDto(email));
 
-    int deleted = transactions.execute(s -> users.deleteWithoutLinks(List.of(id)));
+    int deleted = transactions.execute(s -> users.deleteWithoutLinks(id));
 
     assertThat(deleted).isZero();
     assertThat(users.existsById(id)).isTrue();
     assertThat(links(id)).isEqualTo(1);
   }
 
-  /** Nothing is removed silently: data that should not exist stops the deletion. */
+  /** Nothing is removed silently, and one such account does not keep the others from being deleted. */
   @Test
-  void anAccountWithOtherDataIsNotDeleted() {
-    Long id = account(address(), OLD);
+  void anAccountWithOtherDataStaysAndIsReportedAndTheOthersAreDeleted(CapturedOutput output) {
+    String email = address();
+    Long before = account(address(), OLD);
+    Long id = account(email, OLD);
+    Long after = account(address(), OLD);
     jdbc.update("insert into user_strategies (user_id, strategy_id) values (?, 1)", id);
+    try {
+      verificationService.deleteUnconfirmedAccounts();
 
-    assertThatThrownBy(() -> verificationService.deleteUnconfirmedAccounts())
-        .isInstanceOf(DataIntegrityViolationException.class);
-
-    assertThat(users.existsById(id)).isTrue();
-    assertThat(jdbc.queryForObject("select count(*) from user_strategies where user_id = ?", Long.class, id)).isEqualTo(1);
-    jdbc.update("delete from user_strategies where user_id = ?", id);
+      assertThat(users.existsById(before)).isFalse();
+      assertThat(users.existsById(id)).isTrue();
+      assertThat(users.existsById(after)).isFalse();
+      assertThat(jdbc.queryForObject("select count(*) from user_strategies where user_id = ?", Long.class, id)).isEqualTo(1);
+      assertThat(output.getAll()).contains("Unconfirmed account " + id + " was not deleted")
+          .contains("Deleted 2 accounts that were never confirmed").doesNotContain(email);
+    } finally {
+      jdbc.update("delete from user_strategies where user_id = ?", id);
+    }
   }
 
   @Test

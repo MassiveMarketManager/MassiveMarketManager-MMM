@@ -9,9 +9,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -62,7 +64,7 @@ public class VerificationService {
    */
   static final Duration UNCONFIRMED_RETENTION = Duration.ofDays(3);
 
-  /** Accounts deleted in one run, so the transaction stays short; the rest follows an hour later. */
+  /** Accounts looked at in one run; the rest follows an hour later. */
   static final int UNCONFIRMED_BATCH = 500;
 
   private final EmailVerificationTokenRepository repo;
@@ -249,16 +251,33 @@ public class VerificationService {
     repo.deleteCreatedBefore(clock.instant().minus(RETENTION));
   }
 
-  /** Separate from {@link #deleteOldTokens}, so a failure of one does not stop the other. */
+  /**
+   * Separate from {@link #deleteOldTokens}, so a failure of one does not stop the other. One short
+   * transaction per account: an account that cannot be deleted (other data refers to it, which
+   * should not happen) is reported and does not keep the others from being deleted.
+   */
   @Scheduled(fixedDelayString = "PT1H", initialDelayString = "PT6M")
-  @Transactional
   public void deleteUnconfirmedAccounts() {
     // The same time zone as UserEntityListener, which writes created_at.
     var before = LocalDateTime.ofInstant(clock.instant().minus(UNCONFIRMED_RETENTION), ZoneId.systemDefault());
-    var ids = users.lockUnconfirmed(before, UNCONFIRMED_BATCH);
-    if (ids.isEmpty()) {
-      return;
+    int deleted = 0;
+    var last = new AtomicLong();
+    for (int i = 0; i < UNCONFIRMED_BATCH; i++) {
+      long after = last.get();
+      try {
+        deleted += transactions.execute(status -> users.lockNextUnconfirmed(after, before).map(id -> {
+          last.set(id);
+          return users.deleteWithoutLinks(id);
+        }).orElse(0));
+      } catch (DataIntegrityViolationException e) {
+        log.error("Unconfirmed account {} was not deleted: other data refers to it", last.get());
+      }
+      if (last.get() == after) {
+        break; // none left
+      }
     }
-    log.info("Deleted {} accounts that were never confirmed", users.deleteWithoutLinks(ids));
+    if (deleted > 0) {
+      log.info("Deleted {} accounts that were never confirmed", deleted);
+    }
   }
 }
