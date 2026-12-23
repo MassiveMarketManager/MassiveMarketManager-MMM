@@ -7,9 +7,13 @@ import jakarta.security.auth.message.AuthException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -52,6 +56,16 @@ public class VerificationService {
 
   /** Tokens are kept this long after creation (for "already confirmed"), then deleted. */
   static final Duration RETENTION = Duration.ofDays(1);
+
+  /**
+   * An account that is not confirmed is deleted this long after its first sign-up, but never while
+   * it has a link (kept for {@link #RETENTION}). Its owner may not even know about it: anybody can
+   * enter any address. Signing up again later simply starts over.
+   */
+  static final Duration UNCONFIRMED_RETENTION = Duration.ofDays(3);
+
+  /** Accounts looked at in one run; the rest follows an hour later. */
+  static final int UNCONFIRMED_BATCH = 500;
 
   private final EmailVerificationTokenRepository repo;
   private final UserRepository users;
@@ -235,5 +249,35 @@ public class VerificationService {
   @Transactional
   public void deleteOldTokens() {
     repo.deleteCreatedBefore(clock.instant().minus(RETENTION));
+  }
+
+  /**
+   * Separate from {@link #deleteOldTokens}, so a failure of one does not stop the other. One short
+   * transaction per account: an account that cannot be deleted (other data refers to it, which
+   * should not happen) is reported and does not keep the others from being deleted.
+   */
+  @Scheduled(fixedDelayString = "PT1H", initialDelayString = "PT6M")
+  public void deleteUnconfirmedAccounts() {
+    // The same time zone as UserEntityListener, which writes created_at.
+    var before = LocalDateTime.ofInstant(clock.instant().minus(UNCONFIRMED_RETENTION), ZoneId.systemDefault());
+    int deleted = 0;
+    var last = new AtomicLong();
+    for (int i = 0; i < UNCONFIRMED_BATCH; i++) {
+      long after = last.get();
+      try {
+        deleted += transactions.execute(status -> users.lockNextUnconfirmed(after, before).map(id -> {
+          last.set(id);
+          return users.deleteWithoutLinks(id);
+        }).orElse(0));
+      } catch (DataIntegrityViolationException e) {
+        log.error("Unconfirmed account {} was not deleted: other data refers to it", last.get());
+      }
+      if (last.get() == after) {
+        break; // none left
+      }
+    }
+    if (deleted > 0) {
+      log.info("Deleted {} accounts that were never confirmed", deleted);
+    }
   }
 }

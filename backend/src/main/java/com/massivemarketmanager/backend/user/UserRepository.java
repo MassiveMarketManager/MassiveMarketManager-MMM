@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 @Repository
@@ -37,6 +38,35 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Query("select u from User u where u.id = :id")
     Optional<User> findByIdForUpdate(@Param("id") Long id);
     boolean existsByEmail(String email);
+
+    /**
+     * Clean-up, step 1: the next account after {@code afterId} that was never confirmed, was created
+     * before {@code before} (users.created_at has no time zone, see UserEntityListener) and has no
+     * sign-up link left. Locks the row until the transaction ends; a row in use (sign-up,
+     * confirmation) is skipped, not waited for. An account with a password or a wallet was used at
+     * some point: it is never selected, whatever its status says.
+     */
+    @Query(value = """
+        select u.id from users u
+        where u.id > :afterId and u.account_status = 'PENDING' and u.created_at < :before
+          and u.password_hash is null and u.enc_private_wallet is null and u.pub_wallet_key is null
+          and not exists (select 1 from email_verification_tokens t where t.user_id = u.id)
+        order by u.id limit 1
+        for update of u skip locked""", nativeQuery = true)
+    Optional<Long> lockNextUnconfirmed(@Param("afterId") long afterId, @Param("before") LocalDateTime before);
+
+    /**
+     * Clean-up, step 2, for the row locked by {@link #lockNextUnconfirmed}. Links are checked again in a
+     * statement of its own: step 1 does not see a link that a sign-up committed just before the row
+     * was locked. From the lock on, no link can be added (its foreign key needs the row).
+     * Deliberately plain SQL: a JPQL delete would first empty the collection tables of the account,
+     * whereas here any reference that should not exist makes the statement fail.
+     */
+    @Modifying
+    @Query(value = """
+        delete from users u where u.id = :id
+          and not exists (select 1 from email_verification_tokens t where t.user_id = u.id)""", nativeQuery = true)
+    int deleteWithoutLinks(@Param("id") Long id);
 
     /** Replaces the hash only if it is still {@code oldHash}; returns the number of rows changed. */
     @Modifying
