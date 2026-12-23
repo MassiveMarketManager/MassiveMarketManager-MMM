@@ -196,6 +196,11 @@ class LimitWebTest {
       accepted += send("203.0.113.1", "/api/auth/sign-up", "{\"email\":\"a@example.com\"}", device).getStatus() == 202 ? 1 : 0;
     }
     assertThat(accepted).isEqualTo(5);
+
+    for (int i = 0; i < 300; i++) {
+      send("203.0.113.1", "/api/auth/logout", "{}");
+    }
+    assertThat(send("203.0.113.1", "/api/no/such/path", "{}", device).getStatus()).isEqualTo(429);
   }
 
   /** So the first sign-in after the confirmation is safe from neighbours as well. */

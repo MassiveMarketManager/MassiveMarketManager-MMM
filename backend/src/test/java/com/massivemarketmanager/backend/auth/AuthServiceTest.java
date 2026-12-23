@@ -15,6 +15,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.massivemarketmanager.backend.limits.KnownDevices;
+import com.massivemarketmanager.backend.limits.Limit;
 import com.massivemarketmanager.backend.limits.LimitProps;
 import com.massivemarketmanager.backend.limits.Limiter;
 import com.massivemarketmanager.backend.limits.SignInGuard;
@@ -237,15 +238,14 @@ class AuthServiceTest {
 
     assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null))
         .isInstanceOf(TooManyAttemptsException.class);
-    assertThat(givenBack()).isEqualTo(1);
+    org.mockito.Mockito.verify(limiter, org.mockito.Mockito.never()).take(any(), any()); // LimitConfig did
     var strangersCookie = devices.read(devices.cookie(User.builder().id(66L).email("stranger@example.com").passwordHash("h").build()).getValue());
     assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, strangersCookie))
         .isInstanceOf(TooManyAttemptsException.class);
     org.mockito.Mockito.verifyNoInteractions(users);
-    assertThat(givenBack()).as("the cookie has paid, not the client").isEqualTo(1);
+    org.mockito.Mockito.verify(limiter).take(CLIENT, Limit.SIGN_IN); // not for this account: the client pays
   }
 
-  /** Its cookie has paid for the request, so the client must not get anything back during a pause. */
   @Test
   void aDeviceFromBeforeAPasswordChangeCountsLikeAStranger() {
     var user = existing(AccountStatus.ACTIVE, "right password");
@@ -255,12 +255,7 @@ class AuthServiceTest {
 
     assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, old))
         .isInstanceOf(TooManyAttemptsException.class);
-    assertThat(givenBack()).isZero();
-  }
-
-  private long givenBack() {
-    return org.mockito.Mockito.mockingDetails(limiter).getInvocations().stream()
-        .filter(i -> i.getMethod().getName().equals("giveBack")).count();
+    org.mockito.Mockito.verify(limiter).take(CLIENT, Limit.SIGN_IN);
   }
 
   @Test

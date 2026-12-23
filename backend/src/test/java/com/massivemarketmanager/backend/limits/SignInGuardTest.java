@@ -1,6 +1,7 @@
 package com.massivemarketmanager.backend.limits;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -180,20 +181,19 @@ class SignInGuardTest {
     }
   }
 
-  /** Otherwise the cookie of an own account would give an attacker new sign-ins again and again. */
+  /** Otherwise the cookie of an attacker's own account would pay for attempts on others. */
   @Test
-  void nothingIsGivenBackThatTheClientHasNotPaid() {
-    while (limiter.tryTake(OFFICE, Limit.SIGN_IN).isZero()) {
+  void aCookieForAnotherAccountDoesNotSpareTheClient() {
+    for (int i = 0; i < 20; i++) {
+      guard.start(OFFICE, "user" + i + "@example.com", false).undo();
+    }
+    assertThatThrownBy(() -> guard.start(OFFICE, OWNER, false)).isInstanceOf(TooManyAttemptsException.class);
+    assertThat(limiter.tryTake(OFFICE, Limit.SIGN_IN)).isPositive();
+
+    while (limiter.tryTake("198.51.100.1", Limit.ALL_REQUESTS).isZero()) {
       // use them up
     }
-    for (int i = 0; i < 50; i++) {
-      try {
-        guard.start(OFFICE, OWNER, false);
-      } catch (TooManyAttemptsException _) {
-        // paused
-      }
-    }
-    assertThat(limiter.tryTake(OFFICE, Limit.SIGN_IN)).isPositive();
+    assertThatThrownBy(() -> guard.start("198.51.100.1", OWNER, false)).isInstanceOf(TooManyAttemptsException.class);
   }
 
   @Test

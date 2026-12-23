@@ -29,9 +29,8 @@ public class LimitConfig implements WebMvcConfigurer {
         // An asynchronous answer (sign-up) passes here a second time.
         if (request.getDispatcherType() != DispatcherType.ASYNC && handler instanceof HandlerMethod method) {
           var limited = method.getMethodAnnotation(Limited.class);
-          // Only sign-in: otherwise the cookie of an attacker's own account would lift other limits.
-          boolean paidByDevice = request.getAttribute(RequestLimitFilter.DEVICE) != null
-              && limited != null && limited.value() == Limit.SIGN_IN;
+          // Set for sign-in only. If the cookie is not for the address in the body, SignInGuard counts it.
+          boolean paidByDevice = request.getAttribute(RequestLimitFilter.DEVICE) != null;
           if (limited != null && !paidByDevice) {
             limiter.take(ClientAddress.of(request), limited.value());
           }

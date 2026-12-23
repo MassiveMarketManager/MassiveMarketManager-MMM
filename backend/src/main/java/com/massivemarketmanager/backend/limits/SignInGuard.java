@@ -31,8 +31,13 @@ import org.springframework.stereotype.Component;
  *       network address (RequestLimitFilter); it has a limit of its own. Otherwise a neighbour
  *       behind the same address could lock the owner out (no lockout by others, decision D10).</li>
  * </ul>
- * Unknown addresses are counted exactly like known ones. No address is stored: the keys are HMACs
- * with a random key that exists only in memory.
+ * E-mail addresses without an account are counted exactly like those with one. No address is stored: the
+ * keys are HMACs with a random key that exists only in memory.
+ *
+ * <p>Requests without a public client address ({@link ClientAddress#UNKNOWN}) are all one client. On
+ * purpose they have no budget of wrong passwords and pauses of at most a minute: anyone could use
+ * them up and lock everybody out. The sign-in limit (ten times the ordinary one) still bounds the
+ * password hashing, and a warning is logged, because this means that the proxy is set up wrongly.
  */
 @Slf4j
 @Component
@@ -104,19 +109,22 @@ public class SignInGuard {
   /**
    * Counts an attempt or throws {@link TooManyAttemptsException}. Needs no database.
    *
-   * @param paidByClient whether the request used up one of the client's sign-ins ({@link Limit#SIGN_IN});
-   *     false if a device cookie paid for it
+   * @param paidByClient false if a device cookie has paid for the request, but turned out not to be for
+   *     this account: then it counts for the client now. Otherwise the cookie of an attacker's own
+   *     account would pay for attempts on others.
    */
   public Attempt start(String client, String email, boolean paidByClient) {
+    if (!paidByClient) {
+      limiter.take(client, Limit.ALL_REQUESTS);
+      limiter.take(client, Limit.SIGN_IN);
+    }
     boolean unknownClient = client.equals(ClientAddress.UNKNOWN);
     String pair = pairKey(client, email);
     Duration pause = startPair(pair, unknownClient);
     if (!pause.isZero()) {
       // Costs nothing here, so it must not cost the others behind this address anything either: a
       // forgotten script would otherwise use up the sign-ins of a whole office.
-      if (paidByClient) {
-        limiter.giveBack(client, Limit.SIGN_IN);
-      }
+      limiter.giveBack(client, Limit.SIGN_IN);
       throw new TooManyAttemptsException(pause);
     }
     if (!unknownClient) {

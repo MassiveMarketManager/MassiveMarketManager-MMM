@@ -20,9 +20,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * The overall limit per client, for every path and before anything else happens: no body, no JSON, no
  * token check, no database. A refused request costs next to nothing.
  *
- * <p>A request with a genuine {@link KnownDevices} cookie counts for the account it was issued for
+ * <p>A sign-in with a genuine {@link KnownDevices} cookie counts for the account it was issued for
  * instead, as long as that has something left. So nobody behind the same address can use up the
- * sign-ins of a device the owner has used before.
+ * sign-ins of a device the owner has used before. The e-mail address is not known yet here: if it turns
+ * out to be another account's, {@link SignInGuard} counts the request for the client after all.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -35,13 +36,16 @@ public class RequestLimitFilter extends OncePerRequestFilter {
   /** The {@link KnownDevices.Device} whose own limit has already paid for this request. */
   public static final String DEVICE = "com.massivemarketmanager.backend.limits.device";
 
+  private static final String SIGN_IN_PATH = "/api/auth/sign-in";
+
   private final Limiter limiter;
   private final KnownDevices knownDevices;
 
   @Override
   protected void doFilterInternal(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response,
       @NonNull FilterChain chain) throws ServletException, IOException {
-    var device = knownDevices.read(request);
+    // Exactly this spelling: any other one of the same path is simply not exempt.
+    var device = SIGN_IN_PATH.equals(request.getRequestURI()) ? knownDevices.read(request) : null;
     if (device != null && limiter.tryTakeKnownDevice(device.accountId()).isZero()) {
       request.setAttribute(DEVICE, device);
       chain.doFilter(request, response);
