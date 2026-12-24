@@ -107,14 +107,15 @@ jobs:
           category: /language:${{ matrix.language }}
           upload: never
 
-      # Looks for the sign of success, so that a changed message fails instead of passing unnoticed.
+      # Two conditions: Maven gave the list of dependencies, and every library on it was downloaded.
       - name: Check that the dependencies were read
         if: matrix.language == 'java-kotlin'
         env:
           RESULTS: ${{ steps.analyze.outputs.sarif-output }}/java.sarif
         run: |
           notes=$(jq -r '.runs[].invocations[]?.toolExecutionNotifications[]?.message.text // empty' "$RESULTS")
-          if grep -E 'dependency graph from build files provided [1-9][0-9]* classpath entries' <<< "$notes"; then exit 0; fi
+          if grep -E 'dependency graph from build files provided [1-9][0-9]* classpath entries' <<< "$notes" &&
+            ! grep -E 'suggested by the build system could not be|failed to fetch a jar' <<< "$notes"; then exit 0; fi
           echo "CodeQL reported: $notes"
           echo "::error::CodeQL could not read the dependencies from Maven, the results would be incomplete"
           exit 1
@@ -167,14 +168,15 @@ jobs:
           category: /language:${{ matrix.language }}
           upload: never
 
-      # Looks for the sign of success, so that a changed message fails instead of passing unnoticed.
+      # Two conditions: Maven gave the list of dependencies, and every library on it was downloaded.
       - name: Check that the dependencies were read
         if: matrix.language == 'java-kotlin'
         env:
           RESULTS: ${{ steps.analyze.outputs.sarif-output }}/java.sarif
         run: |
           notes=$(jq -r '.runs[].invocations[]?.toolExecutionNotifications[]?.message.text // empty' "$RESULTS")
-          if grep -E 'dependency graph from build files provided [1-9][0-9]* classpath entries' <<< "$notes"; then exit 0; fi
+          if grep -E 'dependency graph from build files provided [1-9][0-9]* classpath entries' <<< "$notes" &&
+            ! grep -E 'suggested by the build system could not be|failed to fetch a jar' <<< "$notes"; then exit 0; fi
           echo "CodeQL reported: $notes"
           echo "::error::CodeQL could not read the dependencies from Maven, the results would be incomplete"
           exit 1
