@@ -6,7 +6,8 @@ name: CodeQL
 # that tree. All present languages, not only the changed ones: the "Require code scanning results"
 # rule expects a PR into dev to provide every configuration dev has. Nothing is compiled
 # (build-mode: none for every language). For Java, CodeQL still starts Maven through mvnw of the
-# checked-out tree to read the dependencies.
+# checked-out tree to read the dependencies. If that fails, CodeQL guesses them and still succeeds:
+# the job then fails here, before the incomplete results are uploaded.
 #
 # Two analysis jobs, because permissions cannot depend on the event: pull requests get only read
 # access, GitHub accepts their results without security-events: write. Keep the steps and the
@@ -64,7 +65,7 @@ jobs:
           echo "Languages to analyze: $matrix"
 
   analyze_pull_request:
-    name: Analyze (${{ matrix.language }})
+    name: Analyze pull request
     needs: languages
     if: github.event_name == 'pull_request' && needs.languages.outputs.matrix != '[]'
     runs-on: ubuntu-latest
@@ -80,18 +81,51 @@ jobs:
         with:
           persist-credentials: false
 
+      # CodeQL uses the Maven downloaded here. mvnw itself tries the download only once.
+      - name: Download Maven
+        if: matrix.language == 'java-kotlin'
+        working-directory: backend
+        timeout-minutes: 10
+        run: |
+          for attempt in 1 2 3; do
+            if ./mvnw --version; then exit 0; fi
+            echo "Attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 15)); fi
+          done
+          echo "::error::Maven could not be downloaded"
+          exit 1
+
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
 
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - id: analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
+          category: /language:${{ matrix.language }}
+          upload: never
+
+      # Looks for the sign of success, so that a changed message fails instead of passing unnoticed.
+      - name: Check that the dependencies were read
+        if: matrix.language == 'java-kotlin'
+        env:
+          RESULTS: ${{ steps.analyze.outputs.sarif-output }}/java.sarif
+        run: |
+          notes=$(jq -r '.runs[].invocations[]?.toolExecutionNotifications[]?.message.text // empty' "$RESULTS")
+          if grep -E 'dependency graph from build files provided [1-9][0-9]* classpath entries' <<< "$notes"; then exit 0; fi
+          echo "CodeQL reported: $notes"
+          echo "::error::CodeQL could not read the dependencies from Maven, the results would be incomplete"
+          exit 1
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ steps.analyze.outputs.sarif-output }}
           category: /language:${{ matrix.language }}
 
   analyze:
-    name: Analyze (${{ matrix.language }})
+    name: Analyze branch
     needs: languages
     if: github.event_name != 'pull_request' && needs.languages.outputs.matrix != '[]'
     runs-on: ubuntu-latest
@@ -107,18 +141,51 @@ jobs:
         with:
           persist-credentials: false
 
+      # CodeQL uses the Maven downloaded here. mvnw itself tries the download only once.
+      - name: Download Maven
+        if: matrix.language == 'java-kotlin'
+        working-directory: backend
+        timeout-minutes: 10
+        run: |
+          for attempt in 1 2 3; do
+            if ./mvnw --version; then exit 0; fi
+            echo "Attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 15)); fi
+          done
+          echo "::error::Maven could not be downloaded"
+          exit 1
+
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
 
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - id: analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
+          upload: never
 
-  # The required check. Analysis job names depend on the languages, so they cannot be required
-  # directly. This job always reports and fails unless language selection succeeded, every selected
+      # Looks for the sign of success, so that a changed message fails instead of passing unnoticed.
+      - name: Check that the dependencies were read
+        if: matrix.language == 'java-kotlin'
+        env:
+          RESULTS: ${{ steps.analyze.outputs.sarif-output }}/java.sarif
+        run: |
+          notes=$(jq -r '.runs[].invocations[]?.toolExecutionNotifications[]?.message.text // empty' "$RESULTS")
+          if grep -E 'dependency graph from build files provided [1-9][0-9]* classpath entries' <<< "$notes"; then exit 0; fi
+          echo "CodeQL reported: $notes"
+          echo "::error::CodeQL could not read the dependencies from Maven, the results would be incomplete"
+          exit 1
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ steps.analyze.outputs.sarif-output }}
+          category: /language:${{ matrix.language }}
+
+  # The required check. GitHub adds the language to the names of the analysis jobs, so they cannot be
+  # required directly. This job always reports and fails unless language selection succeeded, every selected
   # analysis in the job for this event succeeded and the other job was skipped.
   codeql:
     name: CodeQL result
