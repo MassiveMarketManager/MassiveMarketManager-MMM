@@ -4,8 +4,14 @@ name: CodeQL
 # feature branches contain only part of the tree, so that failed for languages the branch does not
 # contain. Here every pull request is analyzed on its merge result, for every language present in
 # that tree. All present languages, not only the changed ones: the "Require code scanning results"
-# rule expects a PR into dev to provide every configuration dev has. No code from the pull request
-# is built or run (build-mode: none for every language).
+# rule expects a PR into dev to provide every configuration dev has. Nothing is compiled
+# (build-mode: none for every language). For Java, CodeQL still starts Maven through mvnw of the
+# checked-out tree to read the dependencies. If that fails, CodeQL guesses them and still succeeds:
+# the job then fails here, before the incomplete results are uploaded.
+#
+# Two analysis jobs, because permissions cannot depend on the event: pull requests get only read
+# access, GitHub accepts their results without security-events: write. Keep the steps and the
+# categories of both the same.
 #
 # Keep this file identical on every long-lived branch.
 
@@ -58,10 +64,71 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "Languages to analyze: $matrix"
 
-  analyze:
-    name: Analyze (${{ matrix.language }})
+  analyze_pull_request:
+    name: Analyze pull request
     needs: languages
-    if: needs.languages.outputs.matrix != '[]'
+    if: github.event_name == 'pull_request' && needs.languages.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: read   # without it CodeQL falls back to an older version
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.languages.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # CodeQL uses the Maven downloaded here. mvnw itself tries the download only once.
+      - name: Download Maven
+        if: matrix.language == 'java-kotlin'
+        working-directory: backend
+        timeout-minutes: 10
+        run: |
+          for attempt in 1 2 3; do
+            if ./mvnw --version; then exit 0; fi
+            echo "Attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 15)); fi
+          done
+          echo "::error::Maven could not be downloaded"
+          exit 1
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+
+      - id: analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+          upload: never
+
+      # Two conditions: Maven gave the list of dependencies, and every library on it was downloaded.
+      - name: Check that the dependencies were read
+        if: matrix.language == 'java-kotlin'
+        env:
+          RESULTS: ${{ steps.analyze.outputs.sarif-output }}/java.sarif
+        run: |
+          notes=$(jq -r '.runs[].invocations[]?.toolExecutionNotifications[]?.message.text // empty' "$RESULTS")
+          if grep -E 'dependency graph from build files provided [1-9][0-9]* classpath entries' <<< "$notes" &&
+            ! grep -E 'suggested by the build system could not be|failed to fetch a jar' <<< "$notes"; then exit 0; fi
+          echo "CodeQL reported: $notes"
+          echo "::error::CodeQL could not read the dependencies from Maven, the results would be incomplete"
+          exit 1
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ steps.analyze.outputs.sarif-output }}
+          category: /language:${{ matrix.language }}
+
+  analyze:
+    name: Analyze branch
+    needs: languages
+    if: github.event_name != 'pull_request' && needs.languages.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -75,35 +142,77 @@ jobs:
         with:
           persist-credentials: false
 
+      # CodeQL uses the Maven downloaded here. mvnw itself tries the download only once.
+      - name: Download Maven
+        if: matrix.language == 'java-kotlin'
+        working-directory: backend
+        timeout-minutes: 10
+        run: |
+          for attempt in 1 2 3; do
+            if ./mvnw --version; then exit 0; fi
+            echo "Attempt $attempt failed"
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 15)); fi
+          done
+          echo "::error::Maven could not be downloaded"
+          exit 1
+
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
 
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - id: analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
+          upload: never
 
-  # The required check. Analysis job names depend on the languages, so they cannot be required
-  # directly. This job always reports and fails unless language selection succeeded and every
-  # selected analysis succeeded.
+      # Two conditions: Maven gave the list of dependencies, and every library on it was downloaded.
+      - name: Check that the dependencies were read
+        if: matrix.language == 'java-kotlin'
+        env:
+          RESULTS: ${{ steps.analyze.outputs.sarif-output }}/java.sarif
+        run: |
+          notes=$(jq -r '.runs[].invocations[]?.toolExecutionNotifications[]?.message.text // empty' "$RESULTS")
+          if grep -E 'dependency graph from build files provided [1-9][0-9]* classpath entries' <<< "$notes" &&
+            ! grep -E 'suggested by the build system could not be|failed to fetch a jar' <<< "$notes"; then exit 0; fi
+          echo "CodeQL reported: $notes"
+          echo "::error::CodeQL could not read the dependencies from Maven, the results would be incomplete"
+          exit 1
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ steps.analyze.outputs.sarif-output }}
+          category: /language:${{ matrix.language }}
+
+  # The required check. GitHub adds the language to the names of the analysis jobs, so they cannot be
+  # required directly. This job always reports and fails unless language selection succeeded, every selected
+  # analysis in the job for this event succeeded and the other job was skipped.
   codeql:
     name: CodeQL result
-    needs: [ languages, analyze ]
+    needs: [ languages, analyze_pull_request, analyze ]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - env:
           LANGUAGES: ${{ needs.languages.result }}
+          EVENT: ${{ github.event_name }}
+          ANALYZE_PULL_REQUEST: ${{ needs.analyze_pull_request.result }}
           ANALYZE: ${{ needs.analyze.result }}
           MATRIX: ${{ needs.languages.outputs.matrix }}
         run: |
-          echo "languages=$LANGUAGES analyze=$ANALYZE matrix=$MATRIX"
-          [ "$LANGUAGES" = "success" ] || { echo "Language selection did not succeed"; exit 1; }
-          if [ "$MATRIX" = "[]" ]; then
-            [ "$ANALYZE" = "skipped" ] || { echo "Unexpected analyze result"; exit 1; }
+          if [ "$EVENT" = "pull_request" ]; then
+            result=$ANALYZE_PULL_REQUEST other=$ANALYZE
           else
-            [ "$ANALYZE" = "success" ] || { echo "Analysis did not succeed"; exit 1; }
+            result=$ANALYZE other=$ANALYZE_PULL_REQUEST
+          fi
+          echo "event=$EVENT languages=$LANGUAGES analyze=$result other=$other matrix=$MATRIX"
+          [ "$LANGUAGES" = "success" ] || { echo "Language selection did not succeed"; exit 1; }
+          [ "$other" = "skipped" ] || { echo "The analysis job for other events ran"; exit 1; }
+          if [ "$MATRIX" = "[]" ]; then
+            [ "$result" = "skipped" ] || { echo "Unexpected analyze result"; exit 1; }
+          else
+            [ "$result" = "success" ] || { echo "Analysis did not succeed"; exit 1; }
           fi
