@@ -36,3 +36,6 @@ package-lock.json                                           @MassiveMarketManage
 /backend/src/main/resources/META-INF/spring.factories               @MassiveMarketManager/maintainers
 /backend/src/main/resources/db/migration/                           @MassiveMarketManager/maintainers
 /backend/src/main/resources/passwords/                              @MassiveMarketManager/maintainers
+
+# Tests: they guard the security settings above, a weaker test would let a weaker setting through
+/backend/src/test/                                          @MassiveMarketManager/maintainers
