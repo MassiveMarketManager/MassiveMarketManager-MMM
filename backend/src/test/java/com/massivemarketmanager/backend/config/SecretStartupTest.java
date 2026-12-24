@@ -46,11 +46,11 @@ class SecretStartupTest {
   private static ConfigurableApplicationContext start(String jwtSecret) {
     var app = new SpringApplication(JwtOnly.class);
     app.setWebApplicationType(WebApplicationType.NONE);
-    // No application.properties: it imports Vault, which is not part of this test.
+    // No application.properties: here nothing but the value of the secret decides.
     return app.run("--spring.config.location=optional:classpath:/none/", "--security.jwt.secret=" + jwtSecret);
   }
 
-  /** With the real application.properties, where the secret comes from JWT_SECRET; Vault is switched off. */
+  /** With the real application.properties, where the secret comes from JWT_SECRET. */
   private static ConfigurableApplicationContext startWithRealSettings(String... settings) {
     var app = new SpringApplication(JwtOnly.class);
     app.setWebApplicationType(WebApplicationType.NONE);
@@ -60,10 +60,8 @@ class SecretStartupTest {
       protected void customizePropertySources(MutablePropertySources propertySources) {
       }
     });
-    // on-not-found: the import vault:// is mandatory, also while Vault is switched off.
     return app.run(Stream.concat(
-        Stream.of("--spring.config.location=file:src/main/resources/application.properties",
-            "--spring.cloud.vault.enabled=false", "--spring.config.on-not-found=ignore"),
+        Stream.of("--spring.config.location=file:src/main/resources/application.properties"),
         Stream.of(settings)).toArray(String[]::new));
   }
 

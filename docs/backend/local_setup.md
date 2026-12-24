@@ -4,7 +4,7 @@ The first steps are in the [quick start](../../README.md#quick-start).
 
 ## Only through Compose
 
-The backend runs only through Compose. PostgreSQL and Vault publish no ports on the host, and the backend reaches Vault as `vault:8200` in the Compose network. Starting it with `./mvnw spring-boot:run` or from the IDE is not supported.
+The backend runs only through Compose. PostgreSQL publishes no port on the host. Starting the backend with `./mvnw spring-boot:run` or from the IDE is not supported.
 
 The API is bound to `127.0.0.1` only.
 

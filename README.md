@@ -20,7 +20,7 @@ We were two students on summer break. Today Nikolai does most of the work, and A
 
 ## Technology
 
-- Backend: Java 25, Spring Boot 4, PostgreSQL 16, Flyway, HashiCorp Vault, Maven, Docker Compose
+- Backend: Java 25, Spring Boot 4, PostgreSQL 16, Flyway, Maven, Docker Compose
 - Frontend: React, Vite
 - Machine learning: Python for the models, JavaScript for collecting data and backtesting
 - Smart contracts: Solidity (not in this repository)
@@ -51,7 +51,7 @@ The dates are estimates. The current state is in the [milestones](https://github
 You need Docker with Docker Compose.
 
 1. Clone the repository, copy `backend/env.example` to `backend/.env` and fill in every empty value. `env.example` explains how to generate each secret. There are no default credentials.
-2. Start the backend with its database, a local dev Vault and a mail catcher:
+2. Start the backend with its database and a mail catcher:
    ```bash
    cd backend
    docker compose --profile dev up -d --build

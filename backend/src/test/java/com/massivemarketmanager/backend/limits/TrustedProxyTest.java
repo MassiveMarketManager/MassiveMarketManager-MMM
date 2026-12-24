@@ -56,7 +56,7 @@ class TrustedProxyTest {
   @Nested
   @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, classes = App.class)
   @TestPropertySource(locations = "file:src/main/resources/application.properties",
-      properties = {"spring.config.import=", "spring.cloud.vault.enabled=false", "APP_TRUSTED_PROXY=127.0.0.1/32"})
+      properties = "APP_TRUSTED_PROXY=127.0.0.1/32")
   class FromTheProxy {
     @LocalServerPort int port;
 
@@ -92,7 +92,7 @@ class TrustedProxyTest {
   @Nested
   @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, classes = App.class)
   @TestPropertySource(locations = "file:src/main/resources/application.properties",
-      properties = {"spring.config.import=", "spring.cloud.vault.enabled=false", "APP_TRUSTED_PROXY=10.231.7.1/32"})
+      properties = "APP_TRUSTED_PROXY=10.231.7.1/32")
   class FromAnyoneElse {
     @LocalServerPort int port;
 

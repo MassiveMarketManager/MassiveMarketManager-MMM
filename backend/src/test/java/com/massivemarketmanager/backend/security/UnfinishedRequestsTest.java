@@ -54,7 +54,7 @@ import org.springframework.web.bind.annotation.RestController;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, classes = UnfinishedRequestsTest.App.class)
 @TestPropertySource(
     locations = "file:src/main/resources/application.properties",
-    properties = {"spring.config.import=", "spring.cloud.vault.enabled=false", "server.tomcat.threads.max=10"})
+    properties = "server.tomcat.threads.max=10")
 @Timeout(60)
 @ExtendWith(OutputCaptureExtension.class)
 class UnfinishedRequestsTest {

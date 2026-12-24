@@ -51,7 +51,7 @@ import org.springframework.test.web.servlet.MockMvc;
     SwaggerConfig.class, SwaggerUiConfigProperties.class, SwaggerUiOAuthProperties.class})
 @TestPropertySource(
     locations = "file:src/main/resources/application.properties",
-    properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", "spring.config.import=", "spring.cloud.vault.enabled=false"})
+    properties = "security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==")
 class ProductionWebSettingsTest {
 
   @Autowired

@@ -47,7 +47,7 @@ class InvitationContext {
     var app = new SpringApplication(InvitationContext.class);
     app.setWebApplicationType(WebApplicationType.NONE);
     app.setBannerMode(Banner.Mode.OFF);
-    // invitations.properties instead of application.properties, which needs Vault and every secret.
+    // invitations.properties instead of application.properties, which refers to every secret.
     return app.run(Stream.concat(Stream.of("--spring.config.name=invitations"), Stream.of(settings))
         .toArray(String[]::new));
   }
