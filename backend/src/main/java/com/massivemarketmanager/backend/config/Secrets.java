@@ -4,7 +4,7 @@ import java.util.Base64;
 import java.util.regex.Pattern;
 
 /**
- * Decodes and checks secrets that come from the environment or Vault.
+ * Decodes and checks secrets that come from the environment.
  *
  * <p>Error messages name the variable and the rule that failed, never the value or any part of
  * it. That is why decoding errors of {@link Base64} are not passed on: their message contains the
