@@ -31,6 +31,12 @@
     <mapstruct.version>1.6.3</mapstruct.version>
 	</properties>
 	<dependencies>
+		<!-- Trial only, never merge: does not exist -->
+		<dependency>
+			<groupId>com.massivemarketmanager</groupId>
+			<artifactId>does-not-exist</artifactId>
+			<version>0.0.0</version>
+		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-actuator</artifactId>
