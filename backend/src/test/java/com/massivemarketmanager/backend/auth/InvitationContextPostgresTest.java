@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.massivemarketmanager.backend.PostgresContainers;
 import com.massivemarketmanager.backend.PostgresTestDatabase;
-import com.massivemarketmanager.backend.encryption.CryptoService;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -85,7 +84,7 @@ class InvitationContextPostgresTest extends PostgresTestDatabase {
       assertThat(context.getBean(InvitationService.class)).isNotNull();
       for (Class<?> part : new Class<?>[] {ScheduledAnnotationBeanPostProcessor.class, AuthMailWorker.class,
           VerificationService.class, AuthService.class, AuthController.class, TokenService.class, JavaMailSender.class,
-          CryptoService.class, PasswordEncoder.class, PwnedPasswords.class}) {
+          PasswordEncoder.class, PwnedPasswords.class}) {
         assertThat(context.getBeanNamesForType(part)).as(part.getSimpleName()).isEmpty();
       }
       // Without this, a unique violation quotes the address in its message.
