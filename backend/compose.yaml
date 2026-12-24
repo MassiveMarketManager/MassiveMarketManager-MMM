@@ -90,72 +90,6 @@ services:
     networks: [ db_migrate ]
 
   # -------- DEV (never started by the prod profile) --------
-  # No restart policy for vault-dev and app-dev: dev-mode Vault keeps its data in memory, so after a
-  # restart it is empty and vault-seed does not run again. Start the dev stack again with `up` instead.
-  vault-dev:
-    logging: *logging
-    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
-    container_name: mmm_vault_dev
-    profiles: ["dev"]
-    # -dev-no-store-token: the root token is not written to a file in the container. It is still
-    # visible in the process arguments and the container log: acceptable for the local dev Vault only.
-    command: ["server", "-dev", "-dev-no-store-token"]
-    environment:
-      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_TOKEN:?set VAULT_TOKEN in .env}
-      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
-      VAULT_ADDR: http://127.0.0.1:8200
-    # The image runs as the unprivileged vault user and needs no capabilities (IPC_LOCK is not
-    # required since Vault 2.0.2). Read-only root filesystem: nothing can be written to the
-    # container's config or plugin locations. The image's VOLUME paths become tmpfs mounts, which
-    # Docker mounts noexec, instead of anonymous volumes.
-    read_only: true
-    tmpfs: [ "/vault/file:size=16m", "/vault/logs:size=16m" ]
-    cap_drop: [ ALL ]
-    security_opt: [ "no-new-privileges:true" ]
-    # memswap_limit = mem_limit: the container cannot swap, so keys are never written to the host's
-    # swap (mlock is disabled). No core dumps, also for processes started with docker exec.
-    mem_limit: 512m
-    memswap_limit: 512m
-    pids_limit: 256
-    ulimits: { core: 0 }
-    healthcheck:
-      test: ["CMD-SHELL", "vault status >/dev/null 2>&1 || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
-      start_period: 10s
-    networks: [ vault_net ]
-
-  vault-seed:
-    logging: *logging
-    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
-    container_name: mmm_vault_seed
-    profiles: [ "dev" ]
-    depends_on:
-      vault-dev: { condition: service_healthy }
-    environment:
-      VAULT_ADDR: http://vault-dev:8200
-      VAULT_TOKEN: ${VAULT_TOKEN:?set VAULT_TOKEN in .env}
-      APP_MASTER_KEY_B64: ${APP_MASTER_KEY_B64:-}
-    command: >
-      sh -lc '
-        n=$$(printf %s "$$APP_MASTER_KEY_B64" | base64 -d 2>/dev/null | wc -c);
-        if [ "$$((n))" -ne 32 ]; then
-          echo "APP_MASTER_KEY_B64 must be set in .env to 32 random bytes, base64 (see env.example)";
-          exit 1;
-        fi;
-        if ! vault secrets list | grep -q "^secret/"; then
-          vault secrets enable -path=secret kv-v2;
-        fi;
-        printf %s "$$APP_MASTER_KEY_B64" | vault kv put secret/app APP_MASTER_KEY_B64=-;
-      '
-    read_only: true
-    tmpfs: [ "/vault/file:size=16m", "/vault/logs:size=16m" ]
-    cap_drop: [ ALL ]
-    security_opt: [ "no-new-privileges:true" ]
-    restart: "no"
-    networks: [ vault_net ]
-
   # Catches all mail of the dev backend; nothing is relayed outside. Web UI: http://127.0.0.1:8025
   mailpit:
     logging: *logging
@@ -184,14 +118,12 @@ services:
     container_name: mmm_backend_dev
     profiles: ["dev"]
     # The JVM sizes its heap from this limit (Dockerfile). Without one it would take its share of the
-    # whole host, next to PostgreSQL and Vault. No swap: passwords and keys never reach the disk.
+    # whole host, next to PostgreSQL. No swap: passwords and keys never reach the disk.
     mem_limit: 1g
     memswap_limit: 1g
     depends_on:
       postgres: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
-      vault-dev: { condition: service_healthy }
-      vault-seed: { condition: service_completed_successfully }
       mailpit: { condition: service_healthy }
     environment:
       SPRING_APPLICATION_NAME: MassiveMarketManager
@@ -211,14 +143,6 @@ services:
       # Closed unless .env says "open". The prod service does not take this from .env.
       APP_AUTH_PUBLIC_SIGN_UP: ${DEV_PUBLIC_SIGN_UP:-closed}
       TZ: ${TZ:-UTC}
-      # Spring Cloud Vault
-      SPRING_CONFIG_IMPORT: "vault://"
-      SPRING_CLOUD_VAULT_URI: http://vault-dev:8200
-      SPRING_CLOUD_VAULT_TOKEN: ${VAULT_TOKEN:?set VAULT_TOKEN in .env}
-      SPRING_CLOUD_VAULT_KV_ENABLED: "true"
-      SPRING_CLOUD_VAULT_KV_BACKEND: secret
-      SPRING_CLOUD_VAULT_APPLICATION_NAME: app
-      SPRING_CLOUD_VAULT_FAIL_FAST: "true"
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       # Mail goes to Mailpit, never to a real SMTP server; SPRING_MAIL_* from .env are used only by prod
       SPRING_MAIL_HOST: mailpit
@@ -239,47 +163,9 @@ services:
       timeout: 5s
       retries: 5
       start_period: 120s
-    networks: [ "backend_mmm_net", vault_net ]
+    networks: [ "backend_mmm_net" ]
 
   # -------- PROD --------
-  vault:
-    logging: *logging
-    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
-    container_name: mmm_vault
-    profiles: ["prod"]
-    restart: unless-stopped
-    # The image entrypoint adds -config=/vault/config itself; naming server.hcl again would load
-    # the configuration twice and fail on the duplicate listener.
-    command: ["server"]
-    environment:
-      VAULT_ADDR: http://127.0.0.1:8200
-      TZ: ${TZ:-UTC}
-    # Same as vault-dev: unprivileged user, no capabilities, read-only root filesystem.
-    # Only the raft storage volume is writable; the configuration is mounted read-only.
-    # Raft lives in /vault/file: that directory exists in the image and belongs to the vault user,
-    # so a new volume inherits that owner (a volume on /vault/data would be owned by root).
-    # Raft snapshot restore writes a temporary file to /tmp, hence a writable (noexec) tmpfs there;
-    # its size counts against mem_limit and must hold a snapshot.
-    read_only: true
-    tmpfs: [ "/vault/logs:size=16m", "/tmp:size=128m,mode=1777" ]
-    cap_drop: [ ALL ]
-    security_opt: [ "no-new-privileges:true" ]
-    # Same reasons as vault-dev: no swap for key material, no core dumps, bounded processes.
-    mem_limit: 512m
-    memswap_limit: 512m
-    pids_limit: 256
-    ulimits: { core: 0 }
-    volumes:
-      - vault_data:/vault/file
-      - ./ops/vault/config:/vault/config:ro
-    healthcheck:
-      test: ["CMD-SHELL", "vault status >/dev/null 2>&1 || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
-      start_period: 15s
-    networks: [ vault_net ]
-
   app:
     logging: *logging
     build:
@@ -288,14 +174,13 @@ services:
     container_name: mmm_backend
     profiles: ["prod"]
     # The JVM sizes its heap from this limit (Dockerfile). Without one it would take its share of the
-    # whole host, next to PostgreSQL and Vault. No swap: passwords and keys never reach the disk.
+    # whole host, next to PostgreSQL. No swap: passwords and keys never reach the disk.
     mem_limit: 1g
     memswap_limit: 1g
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
-      vault: { condition: service_healthy }
     environment:
       SPRING_APPLICATION_NAME: MassiveMarketManager
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
@@ -307,16 +192,9 @@ services:
       # Every connection through the published port arrives from the gateway of backend_mmm_net (see
       # there). Only this address may say who the client is (X-Forwarded-For).
       APP_TRUSTED_PROXY: 10.231.7.1/32
-      # Public sign-up is closed (#244). Set here because an environment variable wins over a value
-      # from Vault: no entry there can open it.
+      # Public sign-up is closed (#244). Set here and not taken from .env: nothing there can open it.
       APP_AUTH_PUBLIC_SIGN_UP: closed
       TZ: ${TZ:-UTC}
-      SPRING_CONFIG_IMPORT: "vault://"
-      SPRING_CLOUD_VAULT_URI: http://vault:8200
-      SPRING_CLOUD_VAULT_TOKEN: ${VAULT_TOKEN:?set VAULT_TOKEN in .env}
-      SPRING_CLOUD_VAULT_KV_ENABLED: "true"
-      SPRING_CLOUD_VAULT_KV_BACKEND: secret
-      SPRING_CLOUD_VAULT_APPLICATION_NAME: app
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-smtp.eu.mailgun.org}
       SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
@@ -326,7 +204,7 @@ services:
       APP_FRONTEND_BASE_URL: ${APP_FRONTEND_BASE_URL:-https://massivemarketmanager.de}
     ports: ["127.0.0.1:${APP_PORT:-9000}:9000"]
     healthcheck: *app-healthcheck
-    networks: [ backend_mmm_net, vault_net ]
+    networks: [ backend_mmm_net ]
 
   # -------- INVITATIONS (dev and prod) --------
   # One-shot command: bash ops/invitations.sh invite|revoke. Never started by `up`: it has a profile
@@ -346,7 +224,7 @@ services:
     entrypoint: ["java", "-jar", "/opt/app/app.jar", "invitations"]
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-      # The runtime role, like the application. No other secret: no Vault, JWT or mail credentials.
+      # The runtime role, like the application. No other secret: no JWT or mail credentials.
       SPRING_DATASOURCE_USERNAME: ${DB_APP_USER:?set DB_APP_USER in .env}
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       TZ: ${TZ:-UTC}
@@ -363,9 +241,9 @@ services:
 
 volumes:
   mmm_pgdata:
-  vault_data:
 
 networks:
+  # A compromised backend has internet access through this network; that is limited separately.
   backend_mmm_net:
     name: backend_mmm_net
     driver: bridge
@@ -375,16 +253,9 @@ networks:
       config:
         - subnet: 10.231.7.0/24
           gateway: 10.231.7.1
-  # PostgreSQL, the migrate service and the invitations command only; internal: no route to the internet
+  # PostgreSQL, the migrate service and the invitations command only; internal: no route to the internet.
+  # Requires Docker >= 26.0: older versions forwarded DNS from internal networks (CVE-2024-29018).
   db_migrate:
     name: mmm_db_migrate
-    driver: bridge
-    internal: true
-  # Vault and the backend (plus vault-seed in dev) only; internal: Vault itself has no route to the
-  # internet, so a token holder cannot make Vault send anything out (e.g. a socket audit device).
-  # Requires Docker >= 26.0: older versions forwarded DNS from internal networks (CVE-2024-29018).
-  # A compromised backend still has internet access; that is limited separately.
-  vault_net:
-    name: mmm_vault_net
     driver: bridge
     internal: true

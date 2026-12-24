@@ -5,20 +5,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.massivemarketmanager.backend.auth.RefreshTokenRepository;
 import com.massivemarketmanager.backend.auth.TokenServiceImpl;
-import com.massivemarketmanager.backend.encryption.CryptoService;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mockito;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.MutablePropertySources;
+import org.springframework.core.env.StandardEnvironment;
 
 /**
  * Starts a real {@link SpringApplication} with only the bean that owns the secret, so the whole
@@ -28,7 +32,9 @@ import org.springframework.context.annotation.Import;
 @ExtendWith(OutputCaptureExtension.class)
 class SecretStartupTest {
 
+  // PropertyPlaceholderAutoConfiguration: as in the application, an unknown placeholder is an error.
   @Configuration(proxyBeanMethods = false)
+  @ImportAutoConfiguration(PropertyPlaceholderAutoConfiguration.class)
   @Import(TokenServiceImpl.class)
   static class JwtOnly {
     @Bean
@@ -37,16 +43,26 @@ class SecretStartupTest {
     }
   }
 
-  @Configuration(proxyBeanMethods = false)
-  @Import(CryptoService.class)
-  static class MasterKeyOnly {
+  private static ConfigurableApplicationContext start(String jwtSecret) {
+    var app = new SpringApplication(JwtOnly.class);
+    app.setWebApplicationType(WebApplicationType.NONE);
+    // No application.properties: here nothing but the value of the secret decides.
+    return app.run("--spring.config.location=optional:classpath:/none/", "--security.jwt.secret=" + jwtSecret);
   }
 
-  private static ConfigurableApplicationContext start(Class<?> config, String property, String value) {
-    var app = new SpringApplication(config);
+  /** With the real application.properties, where the secret comes from JWT_SECRET. */
+  private static ConfigurableApplicationContext startWithRealSettings(String... settings) {
+    var app = new SpringApplication(JwtOnly.class);
     app.setWebApplicationType(WebApplicationType.NONE);
-    // No application.properties: it imports Vault, which is not part of this test.
-    return app.run("--spring.config.location=optional:classpath:/none/", "--" + property + "=" + value);
+    // Empty: a JWT_SECRET set on the computer that runs the tests must not decide the result.
+    app.setEnvironment(new StandardEnvironment() {
+      @Override
+      protected void customizePropertySources(MutablePropertySources propertySources) {
+      }
+    });
+    return app.run(Stream.concat(
+        Stream.of("--spring.config.location=file:src/main/resources/application.properties"),
+        Stream.of(settings)).toArray(String[]::new));
   }
 
   private static String random(int bytes) {
@@ -59,7 +75,7 @@ class SecretStartupTest {
   void shortJwtSecretStopsTheStartupWithAReportAndWithoutTheValue(CapturedOutput output) {
     String value = random(16);
 
-    assertThatThrownBy(() -> start(JwtOnly.class, "security.jwt.secret", value))
+    assertThatThrownBy(() -> start(value))
         .hasRootCauseInstanceOf(InvalidSecretException.class);
 
     assertThat(output.getOut() + output.getErr())
@@ -69,25 +85,42 @@ class SecretStartupTest {
   }
 
   @Test
-  void wrongMasterKeyStopsTheStartupWithAReportAndWithoutTheValue(CapturedOutput output) {
+  void repeatedPatternAsJwtSecretStopsTheStartupWithAReportAndWithoutTheValue(CapturedOutput output) {
     String value = Base64.getEncoder().encodeToString(new byte[32]); // all zero bytes
 
-    assertThatThrownBy(() -> start(MasterKeyOnly.class, "APP_MASTER_KEY_B64", value))
+    assertThatThrownBy(() -> start(value))
         .hasRootCauseInstanceOf(InvalidSecretException.class);
 
     assertThat(output.getOut() + output.getErr())
         .contains("APPLICATION FAILED TO START")
-        .contains("The secret APP_MASTER_KEY_B64 is a repeated pattern")
+        .contains("The secret JWT_SECRET is a repeated pattern")
         .doesNotContain(value);
   }
 
   @Test
-  void validSecretsStart() {
-    try (var jwt = start(JwtOnly.class, "security.jwt.secret", random(48));
-         var crypto = start(MasterKeyOnly.class, "APP_MASTER_KEY_B64",
-             Base64.getEncoder().encodeToString(Base64.getUrlDecoder().decode(random(32))))) {
-      assertThat(jwt.isActive()).isTrue();
-      assertThat(crypto.isActive()).isTrue();
+  void missingJwtSecretStopsTheStartup() {
+    assertThatThrownBy(() -> startWithRealSettings())
+        .rootCause()
+        .hasMessageContaining("Could not resolve placeholder 'JWT_SECRET'");
+  }
+
+  @Test
+  void emptyJwtSecretStopsTheStartupWithAReport(CapturedOutput output) {
+    assertThatThrownBy(() -> startWithRealSettings("--JWT_SECRET="))
+        .hasRootCauseInstanceOf(InvalidSecretException.class);
+
+    assertThat(output.getOut() + output.getErr())
+        .contains("APPLICATION FAILED TO START")
+        .contains("The secret JWT_SECRET is missing or empty.");
+  }
+
+  /** Also the control for the two tests above: nothing else in the real settings stops this start. */
+  @Test
+  void validJwtSecretStarts() {
+    try (var alone = start(random(48));
+         var realSettings = startWithRealSettings("--JWT_SECRET=" + random(48))) {
+      assertThat(alone.isActive()).isTrue();
+      assertThat(realSettings.isActive()).isTrue();
     }
   }
 }

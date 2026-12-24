@@ -13,7 +13,7 @@ import org.springframework.mock.env.MockEnvironment;
 
 /**
  * Asks Spring Boot which auto-configurations it would apply to {@link BackendApplication}, without
- * starting it: a start needs the database and Vault.
+ * starting it: a start needs the database.
  */
 class BackendApplicationTest {
 
