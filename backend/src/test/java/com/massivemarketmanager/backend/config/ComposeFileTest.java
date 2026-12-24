@@ -7,9 +7,12 @@ import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -23,8 +26,9 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
 
 /**
- * Safeguards that exist only in compose.yaml and the settings files: closed sign-up in production, no
- * port reachable from outside the host, no default for a credential (#96).
+ * Safeguards that exist only in compose.yaml, the Dockerfile and the settings files: closed sign-up in
+ * production, no port reachable from outside the host, no default for a credential (#96), containers
+ * with only the rights they need (#260).
  *
  * <p>Failures name the place, never the value: it could be a real secret, and CI logs are public.
  */
@@ -54,6 +58,9 @@ class ComposeFileTest {
       new Entry("services.app.environment", "APP_AUTH_PUBLIC_SIGN_UP", "closed"),
       new Entry("services.app-dev.environment", "APP_AUTH_PUBLIC_SIGN_UP", "${DEV_PUBLIC_SIGN_UP:-closed}"));
 
+  private static final Entry AUTHENTICATION_TIMEOUT =
+      new Entry("services.postgres.command[]", "authentication_timeout", "10s");
+
   /** Names that only look like secrets, or are empty on purpose. Each is limited to one place and value. */
   private static final Set<Entry> NOT_SECRET = Set.of(
       // Mailpit accepts any login; empty, so that the real credentials in .env never reach the dev backend.
@@ -62,7 +69,8 @@ class ComposeFileTest {
       new Entry("services.mailpit.environment", "MP_SMTP_AUTH_ACCEPT_ANY", "true"),
       new Entry("services.mailpit.environment", "MP_SMTP_AUTH_ALLOW_INSECURE", "true"),
       // The hash algorithm of PostgreSQL, not a password.
-      new Entry("services.postgres.command[]", "password_encryption", "scram-sha-256"));
+      new Entry("services.postgres.command[]", "password_encryption", "scram-sha-256"),
+      AUTHENTICATION_TIMEOUT);
 
   /** Settings about passwords and authentication, not secrets. */
   private static final Set<String> NOT_SECRET_PROPERTIES = Set.of(
@@ -73,6 +81,53 @@ class ComposeFileTest {
   /** Switches authentication on. With its value, because it has a default. */
   private static final String SMTP_AUTH =
       "spring.mail.properties.mail.smtp.auth=${SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH:true}";
+
+  /** Everything a service may set. Other settings can give a container more rights, e.g. privileged or devices. */
+  private static final Set<String> KNOWN_SETTINGS = Set.of(
+      "build", "cap_drop", "command", "container_name", "depends_on", "entrypoint", "environment", "healthcheck",
+      "image", "init", "logging", "mem_limit", "memswap_limit", "networks", "pids_limit", "ports", "profiles",
+      "pull_policy", "read_only", "restart", "security_opt", "tmpfs", "ulimits", "user", "volumes");
+
+  /** Where the image itself would start as root. */
+  private static final Map<String, String> USERS = Map.of("postgres", "postgres", "mailpit", "65534:65534");
+
+  /** Our own images: the Dockerfile sets the user (STAGE_USERS). Any other service has to name one. */
+  private static final Set<String> USER_FROM_IMAGE = Set.of("migrate", "app-dev", "app", "invitations");
+
+  /** Every stage of the Dockerfile that runs, with its user. */
+  private static final Map<String, String> STAGE_USERS = Map.of("migrate", "65534:65534", "runtime", "app");
+
+  /** Connects the services with these stages: another one, or another image, could run as root. */
+  private static final Map<String, Object> BUILDS = Map.of(
+      "migrate", Map.of("context", ".", "target", "migrate"),
+      "app-dev", Map.of("context", ".", "target", "runtime"),
+      "app", Map.of("context", ".", "target", "runtime"));
+
+  /** The image of the running application, passed by ops/invitations.sh; the default does not exist. */
+  private static final String INVITATIONS_IMAGE = "${INVITATIONS_IMAGE:-localhost/use-ops-invitations-sh}";
+
+  private static final Pattern PINNED_IMAGE = Pattern.compile("[\\w./:-]+@sha256:[0-9a-f]{64}");
+
+  /** Without a size a tmpfs may take half of the host's memory; 0 means the same as none. */
+  private static final Pattern TMP = Pattern.compile("/tmp:size=([1-9]|[1-5]\\d|6[0-4])m,noexec,nosuid,nodev");
+
+  private static final List<String> POSTGRES_TMPFS = List.of("/tmp:size=16m,noexec,nosuid,nodev",
+      "/run/postgresql:size=1m,noexec,nosuid,nodev,uid=70,gid=70,mode=2775");
+
+  /** The only directories and files of the host, or volumes, inside a container. */
+  private static final Map<String, Object> VOLUMES = Map.of("postgres", List.of(
+      "mmm_pgdata:/var/lib/postgresql/data",
+      "./ops/db/init:/docker-entrypoint-initdb.d:ro",
+      "./ops/db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro"));
+
+  /** Dev only, and no secret in its environment: no limit for memory, no rule for core dumps. */
+  private static final Set<String> WITHOUT_MEMORY_LIMIT = Set.of("mailpit");
+
+  private static final int MAX_MEMORY_MB = 1024;
+
+  /** Per service: a common maximum would let the smaller ones grow unnoticed. */
+  private static final Map<String, Integer> PIDS_LIMITS = Map.of(
+      "postgres", 300, "migrate", 256, "mailpit", 128, "app-dev", 256, "app", 256, "invitations", 256);
 
   /** One value of the file: the path of its map or list ("[]" at the end), its name and the text. */
   private record Entry(String path, String name, String value) {
@@ -261,11 +316,156 @@ class ComposeFileTest {
 
   /** What another file adds would be invisible to the checks above. */
   @Test
-  void noServiceTakesSettingsFromAnotherFile() {
+  void noServiceTakesSettingsFromAnotherFile() throws IOException {
     assertThat(compose.keySet()).doesNotContain("include");
     for (String service : services().keySet()) {
       assertThat(settingsOf(service)).as(service).doesNotContain("env_file", "extends");
     }
+
+    // Compose loads some of these names without being asked, e.g. compose.override.yaml.
+    try (Stream<Path> files = Files.list(Path.of(""))) {
+      assertThat(files.map(f -> f.getFileName().toString()).filter(f -> f.matches("(?i)(docker-)?compose.*\\.ya?ml")))
+          .as("Compose files in backend").containsExactly("compose.yaml");
+    }
+  }
+
+  @Test
+  void everyServiceRunsOnlyWithTheRightsItNeeds() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> {
+      check(wrong, name + ".cap_drop", List.of("ALL").equals(service.get("cap_drop")));
+      check(wrong, name + ".security_opt", List.of("no-new-privileges:true").equals(service.get("security_opt")));
+      check(wrong, name + ".read_only", Boolean.TRUE.equals(service.get("read_only")));
+      check(wrong, name + ".user", USER_FROM_IMAGE.contains(name) ? !service.containsKey("user")
+          : USERS.containsKey(name) && USERS.get(name).equals(service.get("user")));
+      check(wrong, name + ".tmpfs", name.equals("postgres") ? POSTGRES_TMPFS.equals(service.get("tmpfs"))
+          : service.get("tmpfs") instanceof List<?> list && list.size() == 1
+              && TMP.matcher(String.valueOf(list.getFirst())).matches());
+      check(wrong, name + ".volumes", Objects.equals(VOLUMES.get(name), service.get("volumes")));
+    });
+    // A volume with options of its own can be any directory of the host.
+    check(wrong, "volumes", Collections.singletonMap("mmm_pgdata", null).equals(compose.get("volumes")));
+
+    assertThat(wrong).as("missing or weaker than this test expects").isEmpty();
+  }
+
+  @Test
+  void everyServiceRunsTheExpectedImage() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> {
+      check(wrong, name + ".build", Objects.equals(BUILDS.get(name), service.get("build")));
+      if (BUILDS.containsKey(name)) {
+        check(wrong, name + ".image", !service.containsKey("image"));
+        check(wrong, name + ".pull_policy", !service.containsKey("pull_policy"));
+      } else if (name.equals("invitations")) {
+        check(wrong, name + ".image", INVITATIONS_IMAGE.equals(service.get("image")));
+        check(wrong, name + ".pull_policy", "never".equals(service.get("pull_policy")));
+      } else {
+        check(wrong, name + ".image", PINNED_IMAGE.matcher(String.valueOf(service.get("image"))).matches());
+      }
+    });
+
+    assertThat(wrong).as("not the expected build or image, or an image without a digest").isEmpty();
+  }
+
+  @Test
+  void everyServiceHasLimits() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> {
+      check(wrong, name + ".pids_limit",
+          PIDS_LIMITS.containsKey(name) && PIDS_LIMITS.get(name).equals(service.get("pids_limit")));
+      if (WITHOUT_MEMORY_LIMIT.contains(name)) {
+        return;
+      }
+      int memory = megabytes(service.get("mem_limit"));
+      check(wrong, name + ".mem_limit", memory > 0 && memory <= MAX_MEMORY_MB);
+      // Equal: no swap. Docker would otherwise allow as much swap as memory.
+      check(wrong, name + ".memswap_limit", megabytes(service.get("memswap_limit")) == memory);
+      check(wrong, name + ".ulimits", Map.of("core", 0).equals(service.get("ulimits")));
+    });
+
+    assertThat(wrong).as("no limit, or one this test does not accept. pids_limit: enter a new service in "
+        + "PIDS_LIMITS with its own value, measured under load").isEmpty();
+  }
+
+  /** Java as process 1 leaves what a timed-out healthcheck started as zombies, until pids_limit is reached. */
+  @Test
+  void orphansOfTheHealthcheckAreCollected() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> check(wrong, name + ".init", !USER_FROM_IMAGE.contains(name)
+        || !service.containsKey("healthcheck") || Boolean.TRUE.equals(service.get("init"))));
+
+    assertThat(wrong).as("our JVM with a healthcheck, but without init: true").isEmpty();
+  }
+
+  /** Otherwise connections that never log in occupy the processes of the database for a minute. */
+  @Test
+  void theDatabaseSoonClosesConnectionsWithoutLogin() {
+    // Once and in this spelling: PostgreSQL takes the last one.
+    assertThat(entries()).filteredOn(e -> withoutSpelling(e.text()).contains("AUTHENTICATIONTIMEOUT"))
+        .as("exactly once " + AUTHENTICATION_TIMEOUT.text()).containsExactly(AUTHENTICATION_TIMEOUT);
+    var command = (List<?>) services().get("postgres").get("command");
+    assertThat(Collections.indexOfSubList(command, List.of("-c", AUTHENTICATION_TIMEOUT.text()))).as("-c before it")
+        .isNotNegative();
+  }
+
+  private static void check(List<String> wrong, String place, boolean right) {
+    if (!right) {
+      wrong.add(place);
+    }
+  }
+
+  /** @return 0 for anything but a number with m or g */
+  private static int megabytes(Object limit) {
+    var matcher = Pattern.compile("(\\d{1,5})([mg])").matcher(String.valueOf(limit));
+    return matcher.matches() ? Integer.parseInt(matcher.group(1)) * (matcher.group(2).equals("g") ? 1024 : 1) : 0;
+  }
+
+  @Test
+  void noServiceUsesASettingNobodyChecked() {
+    var unknown = new ArrayList<String>();
+    services().forEach((name, service) -> service.keySet().stream().filter(s -> !KNOWN_SETTINGS.contains(s))
+        .forEach(s -> unknown.add(name + "." + s)));
+
+    assertThat(unknown).as("Settings this test does not know. If one gives the container no further rights and "
+        + "loosens no limit, add its name to KNOWN_SETTINGS. Otherwise it needs a rule of its own here, and a "
+        + "reason in compose.yaml").isEmpty();
+  }
+
+  /** The instructions of each stage of the Dockerfile that runs, by its name. Comments do not count. */
+  private static Map<String, List<String>> stagesThatRun() throws IOException {
+    String dockerfile = Files.readString(Path.of("Dockerfile")).replaceAll("(?m)^\\s*#.*\\R?", "");
+    var stages = new HashMap<String, List<String>>();
+    // The first part is what stands before the first FROM.
+    Stream.of(dockerfile.split("(?mi)^\\s*FROM ")).skip(1).map(s -> s.lines().toList())
+        .forEach(lines -> stages.put(lines.getFirst().replaceFirst("(?i).* AS ", "").strip(), lines));
+    stages.remove("build");
+    assertThat(stages.keySet()).as("stages that run").isEqualTo(STAGE_USERS.keySet());
+    return stages;
+  }
+
+  @Test
+  void ourImagesDoNotRunAsRoot() throws IOException {
+    var users = new HashMap<String, String>();
+    // The last one counts.
+    stagesThatRun().forEach((name, lines) -> users.put(name, lines.stream().filter(l -> l.matches("(?i)\\s*USER\\s.*"))
+        .map(l -> l.strip().substring(4).strip()).reduce("none", (_, user) -> user)));
+
+    assertThat(users).as("last USER of each stage").isEqualTo(STAGE_USERS);
+  }
+
+  /** A core limit of 0 does not apply when the kernel pipes the dump to a program: the JVM must not start one. */
+  @Test
+  void theJvmWritesNoCoreDump() throws IOException {
+    stagesThatRun().forEach((name, lines) ->
+        assertThat(lines.stream().filter(l -> l.contains("JAVA_TOOL_OPTIONS") || l.contains("CoredumpOnCrash")))
+            .as(name).singleElement().asString()
+            .matches("ENV JAVA_TOOL_OPTIONS=\"([^\"\\s]+ )*-XX:-CreateCoredumpOnCrash( [^\"\\s]+)*\"")
+            .containsOnlyOnce("CoredumpOnCrash")); // the JVM takes the last one
+
+    // Options set here would replace those of the image or win over them.
+    assertThat(entries()).filteredOn(e -> e.text().contains("CoredumpOnCrash")
+        || withoutSpelling(e.name()).matches("JAVATOOLOPTIONS|(JDK)?JAVAOPTIONS")).isEmpty();
   }
 
   @Test
