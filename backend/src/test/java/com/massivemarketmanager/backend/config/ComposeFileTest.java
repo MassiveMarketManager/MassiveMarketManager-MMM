@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -20,6 +21,8 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.security.web.util.matcher.IpAddressMatcher;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -28,7 +31,7 @@ import org.yaml.snakeyaml.error.MarkedYAMLException;
 /**
  * Safeguards that exist only in compose.yaml, the Dockerfile and the settings files: closed sign-up in
  * production, no port reachable from outside the host, no default for a credential (#96), containers
- * with only the rights they need (#260).
+ * with only the rights they need (#260), in only the networks they need (#265).
  *
  * <p>Failures name the place, never the value: it could be a real secret, and CI logs are public.
  */
@@ -128,6 +131,20 @@ class ComposeFileTest {
   /** Per service: a common maximum would let the smaller ones grow unnoticed. */
   private static final Map<String, Integer> PIDS_LIMITS = Map.of(
       "postgres", 300, "migrate", 256, "mailpit", 128, "app-dev", 256, "app", 256, "invitations", 256);
+
+  /** migrate (it has the owner's password) and invitations need only the database: no route to the internet. */
+  private static final Map<String, Set<String>> SERVICE_NETWORKS = Map.of(
+      "postgres", Set.of("backend_mmm_net", "db_migrate"),
+      "migrate", Set.of("db_migrate"), "invitations", Set.of("db_migrate"),
+      "mailpit", Set.of("backend_mmm_net"), "app-dev", Set.of("backend_mmm_net"), "app", Set.of("backend_mmm_net"));
+
+  /** Whose X-Forwarded-For counts, also under the names Spring itself reads (application.properties). */
+  private static final Pattern TRUSTED_PROXY =
+      Pattern.compile("APPTRUSTEDPROXY|SERVERTOMCATREMOTEIP|SERVERFORWARDHEADERSSTRATEGY");
+
+  /** IPv4 only: /32 is a single address there, but a huge range with IPv6. */
+  private static final String IPV4 =
+      "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}";
 
   /** One value of the file: the path of its map or list ("[]" at the end), its name and the text. */
   private record Entry(String path, String name, String value) {
@@ -243,12 +260,13 @@ class ComposeFileTest {
         .containsExactlyInAnyOrderElementsOf(SIGN_UP);
   }
 
-  /** Arguments, JVM options and JSON outrank environment variables: they could open sign-up. */
-  @Test
-  void nothingInProductionOverridesTheEnvironment() {
-    assertThat(settingsOf("app")).doesNotContain("command", "entrypoint");
+  /** Arguments, JVM options and JSON outrank environment variables: they could open sign-up or trust another proxy. */
+  @ParameterizedTest
+  @ValueSource(strings = {"app", "app-dev"})
+  void nothingOverridesTheEnvironment(String service) {
+    assertThat(settingsOf(service)).doesNotContain("command", "entrypoint");
 
-    assertThat(entries()).filteredOn(e -> e.path().startsWith("services.app.environment"))
+    assertThat(entries()).filteredOn(e -> e.path().startsWith("services." + service + ".environment"))
         .isNotEmpty()
         .filteredOn(e -> OVERRIDES_SETTINGS.matcher(withoutSpelling(e.name())).matches()).isEmpty();
   }
@@ -407,6 +425,62 @@ class ComposeFileTest {
     var command = (List<?>) services().get("postgres").get("command");
     assertThat(Collections.indexOfSubList(command, List.of("-c", AUTHENTICATION_TIMEOUT.text()))).as("-c before it")
         .isNotNegative();
+  }
+
+  /** Everything a network may set: external would hand it to someone else, driver_opts can open it. */
+  @Test
+  void theNetworksHaveOnlyTheExpectedSettings() {
+    var networks = (Map<?, ?>) compose.get("networks");
+    assertThat(networks == null ? Set.of() : networks.keySet())
+        .as("networks: a new one needs a check of its settings here")
+        .isEqualTo(Set.of("backend_mmm_net", "db_migrate"));
+
+    var wrong = new ArrayList<String>();
+    check(wrong, "networks.backend_mmm_net", addressRange().keySet().equals(Set.of("subnet", "gateway"))
+        && Map.of("name", "backend_mmm_net", "driver", "bridge", "ipam", Map.of("config", List.of(addressRange())))
+            .equals(networks.get("backend_mmm_net")));
+    check(wrong, "networks.db_migrate", Map.of("name", "mmm_db_migrate", "driver", "bridge", "internal", true)
+        .equals(networks.get("db_migrate")));
+
+    assertThat(wrong).as("not exactly the settings this test expects. A new one belongs here only if it opens the "
+        + "network to nobody; db_migrate stays internal").isEmpty();
+  }
+
+  /** Any other address could choose the client address itself, and with it get around all limits per client. */
+  @Test
+  void theBackendTrustsOnlyTheGatewayOfItsNetwork() {
+    String subnet = String.valueOf(addressRange().get("subnet"));
+    String gateway = String.valueOf(addressRange().get("gateway"));
+    assertThat(gateway.matches(IPV4) && subnet.matches(IPV4 + "/([12]?\\d|3[0-2])")
+        && new IpAddressMatcher(subnet).matches(gateway))
+        .as("networks.backend_mmm_net: one IPv4 subnet, and the gateway lies in it").isTrue();
+
+    // In the whole file, in whatever spelling: another mention could win over this address.
+    assertThat(entries()).filteredOn(e -> TRUSTED_PROXY.matcher(withoutSpelling(e.text())).find())
+        .as("the trusted address: only APP_TRUSTED_PROXY, once in app and once in app-dev, each the gateway of "
+            + "backend_mmm_net with /32. Change all three together")
+        .containsExactlyInAnyOrder(
+            new Entry("services.app.environment", "APP_TRUSTED_PROXY", gateway + "/32"),
+            new Entry("services.app-dev.environment", "APP_TRUSTED_PROXY", gateway + "/32"));
+  }
+
+  /** @return empty unless backend_mmm_net has exactly one */
+  private Map<?, ?> addressRange() {
+    return compose.get("networks") instanceof Map<?, ?> networks
+        && networks.get("backend_mmm_net") instanceof Map<?, ?> network && network.get("ipam") instanceof Map<?, ?> ipam
+        && ipam.get("config") instanceof List<?> ranges && ranges.size() == 1
+        && ranges.getFirst() instanceof Map<?, ?> range ? range : Map.of();
+  }
+
+  /** Without networks Docker would use the default network, with internet access. */
+  @Test
+  void everyServiceIsOnlyInTheNetworksItNeeds() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> check(wrong, name + ".networks",
+        service.get("networks") instanceof List<?> list && new HashSet<>(list).equals(SERVICE_NETWORKS.get(name))));
+
+    assertThat(wrong).as("not exactly the networks in SERVICE_NETWORKS, as a plain list of names. Enter a new service "
+        + "there with only the networks it needs").isEmpty();
   }
 
   private static void check(List<String> wrong, String place, boolean right) {
