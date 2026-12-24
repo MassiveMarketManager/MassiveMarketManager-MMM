@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -DskipTests clean package
 # Flyway CLI (open source edition) with the SQL migrations baked in, so they are released and
 # deployed by digest together with the application. Runs once before the application starts.
 # Kept before the runtime stage: a build without --target must still produce the application.
-FROM flyway/flyway:13.14.0-alpine@sha256:459c9b7dd3dbeb2750c96143117ecaec28960e61ec775d07b8c63744eba59393 AS migrate
+FROM flyway/flyway:13.15.0-alpine@sha256:56ecd1448d433845255ef64c7f467bc549c6ede036dcdd25761e8b1f6598662d AS migrate
 COPY src/main/resources/db/migration /flyway/sql
 # No core dumps, as in the runtime stage: the environment holds the owner password. Read by the JVM
 # itself, so JAVA_ARGS of the flyway script stays free.
