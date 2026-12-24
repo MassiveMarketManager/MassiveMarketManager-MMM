@@ -70,6 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      security-events: read   # without it CodeQL falls back to an older version
     strategy:
       fail-fast: false
       matrix:
