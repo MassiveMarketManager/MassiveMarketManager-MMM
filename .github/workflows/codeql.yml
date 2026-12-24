@@ -107,6 +107,10 @@ jobs:
           category: /language:${{ matrix.language }}
           upload: never
 
+      # Trial only, never merge: prints the messages of a normal run.
+      - if: matrix.language == 'java-kotlin'
+        run: jq -r '.runs[].invocations[]?.toolExecutionNotifications[]?.message.text // empty' ../results/java.sarif | grep -v '^$'
+
       # Two conditions: Maven gave the list of dependencies, and every library on it was downloaded.
       - name: Check that the dependencies were read
         if: matrix.language == 'java-kotlin'
