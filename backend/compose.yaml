@@ -16,6 +16,23 @@ services:
     image: postgres:16.16-alpine3.25@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     container_name: mmm_postgres
     restart: unless-stopped
+    # Not root, not even at the start: the entrypoint then changes no owners and needs no capabilities.
+    user: postgres
+    read_only: true
+    # Socket and lock file; the image's directory is on the read-only file system. 70 is postgres.
+    tmpfs:
+      - "/tmp:size=16m,noexec,nosuid,nodev"
+      - "/run/postgresql:size=1m,noexec,nosuid,nodev,uid=70,gid=70,mode=2775"
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
+    mem_limit: 1g
+    memswap_limit: 1g
+    # Every connection is a process, also before its login. Many silent ones can use this up: then the
+    # healthcheck and docker exec fail until authentication_timeout (below) ends the connections.
+    pids_limit: 300
+    # The environment holds three database passwords. The limit does not apply when the kernel pipes
+    # the dump to a program: then only the host's setting (kernel.core_pattern) helps.
+    ulimits: { core: 0 }
     # pg_hba.conf: network logins only for the owner and application roles, only with SCRAM.
     # Every connection, disconnection and failed login is logged with user, database and client.
     command:
@@ -34,6 +51,10 @@ services:
       # (e.g. an e-mail address).
       - -c
       - log_error_verbosity=terse
+      # Connections that do not log in are closed after this time, by default only after 60 s: they
+      # count towards pids_limit.
+      - -c
+      - authentication_timeout=10s
     environment:
       # Bootstrap superuser: initialization and docker exec only, rejected over the network
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
@@ -83,9 +104,13 @@ services:
       REDGATE_DISABLE_TELEMETRY: "true"
       TZ: ${TZ:-UTC}
     read_only: true
-    tmpfs: [ /tmp ]
+    tmpfs: [ "/tmp:size=64m,noexec,nosuid,nodev" ]
     cap_drop: [ ALL ]
     security_opt: [ "no-new-privileges:true" ]
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
+    ulimits: { core: 0 }
     restart: "no"
     networks: [ db_migrate ]
 
@@ -96,6 +121,14 @@ services:
     image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
     container_name: mmm_mailpit
     profiles: ["dev"]
+    # The image would run as root.
+    user: "65534:65534"
+    read_only: true
+    # Holds the caught mail as well: it is gone when the container stops.
+    tmpfs: [ "/tmp:size=64m,noexec,nosuid,nodev" ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
+    pids_limit: 128
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
       MP_SMTP_AUTH_ALLOW_INSECURE: "true"
@@ -117,10 +150,23 @@ services:
       target: runtime
     container_name: mmm_backend_dev
     profiles: ["dev"]
+    read_only: true
+    # In memory: counts towards mem_limit.
+    tmpfs: [ "/tmp:size=16m,noexec,nosuid,nodev" ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
     # The JVM sizes its heap from this limit (Dockerfile). Without one it would take its share of the
-    # whole host, next to PostgreSQL. No swap: passwords and keys never reach the disk.
+    # whole host, next to PostgreSQL. No swap and no core dumps: passwords and keys must not reach the
+    # disk. (With cgroup v1 a host short of memory can still swap; only a host without swap cannot.)
     mem_limit: 1g
     memswap_limit: 1g
+    ulimits: { core: 0 }
+    # Threads count. Measured under load: at most 79. With 512, extra processes used up the memory
+    # before they reached the limit, and the kernel killed the JVM.
+    pids_limit: 256
+    # Java as process 1 does not collect orphaned processes. A healthcheck that times out can leave
+    # one behind; while the database hangs they would add up to pids_limit.
+    init: true
     depends_on:
       postgres: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -173,10 +219,23 @@ services:
       target: runtime
     container_name: mmm_backend
     profiles: ["prod"]
+    read_only: true
+    # In memory: counts towards mem_limit.
+    tmpfs: [ "/tmp:size=16m,noexec,nosuid,nodev" ]
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
     # The JVM sizes its heap from this limit (Dockerfile). Without one it would take its share of the
-    # whole host, next to PostgreSQL. No swap: passwords and keys never reach the disk.
+    # whole host, next to PostgreSQL. No swap and no core dumps: passwords and keys must not reach the
+    # disk. (With cgroup v1 a host short of memory can still swap; only a host without swap cannot.)
     mem_limit: 1g
     memswap_limit: 1g
+    ulimits: { core: 0 }
+    # Threads count. Measured under load: at most 79. With 512, extra processes used up the memory
+    # before they reached the limit, and the kernel killed the JVM.
+    pids_limit: 256
+    # Java as process 1 does not collect orphaned processes. A healthcheck that times out can leave
+    # one behind; while the database hangs they would add up to pids_limit.
+    init: true
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
@@ -229,7 +288,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       TZ: ${TZ:-UTC}
     read_only: true
-    tmpfs: [ /tmp ]
+    tmpfs: [ "/tmp:size=16m,noexec,nosuid,nodev" ]
     cap_drop: [ ALL ]
     security_opt: [ "no-new-privileges:true" ]
     mem_limit: 512m

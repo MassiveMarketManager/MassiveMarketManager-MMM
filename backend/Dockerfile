@@ -16,6 +16,9 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -DskipTests clean package
 # Kept before the runtime stage: a build without --target must still produce the application.
 FROM flyway/flyway:13.14.0-alpine@sha256:459c9b7dd3dbeb2750c96143117ecaec28960e61ec775d07b8c63744eba59393 AS migrate
 COPY src/main/resources/db/migration /flyway/sql
+# No core dumps, as in the runtime stage: the environment holds the owner password. Read by the JVM
+# itself, so JAVA_ARGS of the flyway script stays free.
+ENV JAVA_TOOL_OPTIONS="-XX:-CreateCoredumpOnCrash"
 # The base image runs as root
 USER 65534:65534
 
@@ -41,7 +44,9 @@ COPY --from=build /app/target/*.jar /opt/app/app.jar
 # glibc keeps freed memory in up to eight pools per core; the JVM does not see it, the container's limit
 # does. Two pools leave about 40 MB more room under repeated load.
 ENV MALLOC_ARENA_MAX=2
-ENV JAVA_TOOL_OPTIONS="-XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
+# No core dump when the JVM crashes: it would contain passwords and keys. The core limit of 0 in
+# compose.yaml is not enough: it does not apply when the kernel pipes the dump to a program.
+ENV JAVA_TOOL_OPTIONS="-XX:-CreateCoredumpOnCrash -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
 
 # This image knows the invitation command: ops/invitations.sh refuses images without the label, which
 # would ignore the command and try to start the web application.
