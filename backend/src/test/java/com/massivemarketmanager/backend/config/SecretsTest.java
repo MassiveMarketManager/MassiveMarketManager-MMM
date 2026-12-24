@@ -31,7 +31,6 @@ class SecretsTest {
 
     assertThat(Secrets.decodeAtLeast("JWT_SECRET", std, 32)).isEqualTo(raw);
     assertThat(Secrets.decodeAtLeast("JWT_SECRET", url, 32)).isEqualTo(raw);
-    assertThat(Secrets.decodeExactly("APP_MASTER_KEY_B64", std(32, 1), 32)).hasSize(32);
   }
 
   @ParameterizedTest
@@ -44,7 +43,7 @@ class SecretsTest {
 
   @ParameterizedTest
   @ValueSource(strings = {
-      "root",                                   // the incident's token: valid characters, too short
+      "root",                                   // a typical dev token: valid characters, too short
       "not base64 at all!",
       " c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0", // leading whitespace
       "c2VjcmV0c2VjcmV0\nc2VjcmV0c2VjcmV0c2VjcmV0", // line break
@@ -76,33 +75,25 @@ class SecretsTest {
     assertThat(Secrets.decodeAtLeast("JWT_SECRET", std(32, 3), 32)).hasSize(32);
   }
 
-  @ParameterizedTest
-  @ValueSource(ints = {16, 31, 33, 64})
-  void rejectsMasterKeyOfWrongLength(int length) {
-    assertThatThrownBy(() -> Secrets.decodeExactly("APP_MASTER_KEY_B64", std(length, 5), 32))
-        .isInstanceOf(InvalidSecretException.class)
-        .hasMessage("APP_MASTER_KEY_B64 must decode to exactly 32 bytes, but has " + length);
-  }
-
   @Test
   void invalidCharacterDoesNotLeakIntoTheMessage() {
     // Base64.Decoder would report "Illegal base64 character 24": the secret's character as a hex
     // code. The message must be the fixed text only.
     String value = std(32, 9).substring(0, 20) + "$" + std(32, 9).substring(21);
-    assertThatThrownBy(() -> Secrets.decodeExactly("APP_MASTER_KEY_B64", value, 32))
+    assertThatThrownBy(() -> Secrets.decodeAtLeast("JWT_SECRET", value, 32))
         .isInstanceOf(InvalidSecretException.class)
         .hasNoCause()
-        .hasMessage("APP_MASTER_KEY_B64 is not valid base64 or base64url "
+        .hasMessage("JWT_SECRET is not valid base64 or base64url "
             + "(whitespace or other characters, or mixed alphabets)");
   }
 
   @Test
   void decoderErrorsDoNotLeakIntoTheMessage() {
     // Passes the character check but fails in Base64.Decoder: the JDK's message is not passed on.
-    assertThatThrownBy(() -> Secrets.decodeExactly("APP_MASTER_KEY_B64", "abc==", 32))
+    assertThatThrownBy(() -> Secrets.decodeAtLeast("JWT_SECRET", "abc==", 32))
         .isInstanceOf(InvalidSecretException.class)
         .hasNoCause()
-        .hasMessage("APP_MASTER_KEY_B64 is not valid base64 or base64url (wrong length or padding)");
+        .hasMessage("JWT_SECRET is not valid base64 or base64url (wrong length or padding)");
   }
 
   @Test
@@ -111,16 +102,14 @@ class SecretsTest {
     String changeme = Base64.getEncoder().encodeToString("changemechangemechangemechangeme".getBytes());
     String halfRepeated = Base64.getEncoder().encodeToString(
         concat(bytes(16, 11), bytes(16, 11)));
+    String longerThanNeeded = Base64.getUrlEncoder().encodeToString(new byte[48]);
 
-    for (String value : new String[] {allZero, changeme, halfRepeated}) {
-      assertThatThrownBy(() -> Secrets.decodeExactly("APP_MASTER_KEY_B64", value, 32))
+    for (String value : new String[] {allZero, changeme, halfRepeated, longerThanNeeded}) {
+      assertThatThrownBy(() -> Secrets.decodeAtLeast("JWT_SECRET", value, 32))
           .isInstanceOf(InvalidSecretException.class)
-          .hasMessage("APP_MASTER_KEY_B64 is a repeated pattern (for example all bytes equal), "
+          .hasMessage("JWT_SECRET is a repeated pattern (for example all bytes equal), "
               + "not a random value");
     }
-    assertThatThrownBy(() -> Secrets.decodeAtLeast("JWT_SECRET",
-        Base64.getUrlEncoder().encodeToString(new byte[48]), 32))
-        .isInstanceOf(InvalidSecretException.class);
   }
 
   @Test
@@ -129,7 +118,7 @@ class SecretsTest {
     for (int i = 0; i < 1000; i++) {
       byte[] key = new byte[32];
       random.nextBytes(key);
-      assertThat(Secrets.decodeExactly("APP_MASTER_KEY_B64",
+      assertThat(Secrets.decodeAtLeast("JWT_SECRET",
           Base64.getEncoder().encodeToString(key), 32)).isEqualTo(key);
     }
   }

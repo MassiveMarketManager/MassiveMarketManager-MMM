@@ -91,7 +91,7 @@ services:
 
   # -------- DEV (never started by the prod profile) --------
   # No restart policy for vault-dev and app-dev: dev-mode Vault keeps its data in memory, so after a
-  # restart it is empty and vault-seed does not run again. Start the dev stack again with `up` instead.
+  # restart it is empty. Start the dev stack again with `up` instead.
   vault-dev:
     logging: *logging
     image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
@@ -124,36 +124,6 @@ services:
       timeout: 3s
       retries: 30
       start_period: 10s
-    networks: [ vault_net ]
-
-  vault-seed:
-    logging: *logging
-    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
-    container_name: mmm_vault_seed
-    profiles: [ "dev" ]
-    depends_on:
-      vault-dev: { condition: service_healthy }
-    environment:
-      VAULT_ADDR: http://vault-dev:8200
-      VAULT_TOKEN: ${VAULT_TOKEN:?set VAULT_TOKEN in .env}
-      APP_MASTER_KEY_B64: ${APP_MASTER_KEY_B64:-}
-    command: >
-      sh -lc '
-        n=$$(printf %s "$$APP_MASTER_KEY_B64" | base64 -d 2>/dev/null | wc -c);
-        if [ "$$((n))" -ne 32 ]; then
-          echo "APP_MASTER_KEY_B64 must be set in .env to 32 random bytes, base64 (see env.example)";
-          exit 1;
-        fi;
-        if ! vault secrets list | grep -q "^secret/"; then
-          vault secrets enable -path=secret kv-v2;
-        fi;
-        printf %s "$$APP_MASTER_KEY_B64" | vault kv put secret/app APP_MASTER_KEY_B64=-;
-      '
-    read_only: true
-    tmpfs: [ "/vault/file:size=16m", "/vault/logs:size=16m" ]
-    cap_drop: [ ALL ]
-    security_opt: [ "no-new-privileges:true" ]
-    restart: "no"
     networks: [ vault_net ]
 
   # Catches all mail of the dev backend; nothing is relayed outside. Web UI: http://127.0.0.1:8025
@@ -191,7 +161,6 @@ services:
       postgres: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
       vault-dev: { condition: service_healthy }
-      vault-seed: { condition: service_completed_successfully }
       mailpit: { condition: service_healthy }
     environment:
       SPRING_APPLICATION_NAME: MassiveMarketManager
@@ -380,7 +349,7 @@ networks:
     name: mmm_db_migrate
     driver: bridge
     internal: true
-  # Vault and the backend (plus vault-seed in dev) only; internal: Vault itself has no route to the
+  # Vault and the backend only; internal: Vault itself has no route to the
   # internet, so a token holder cannot make Vault send anything out (e.g. a socket audit device).
   # Requires Docker >= 26.0: older versions forwarded DNS from internal networks (CVE-2024-29018).
   # A compromised backend still has internet access; that is limited separately.

@@ -29,17 +29,6 @@ public final class Secrets {
     return bytes;
   }
 
-  /** Decodes a base64 or base64url secret that must be exactly {@code length} bytes long. */
-  public static byte[] decodeExactly(String name, String value, int length) {
-    byte[] bytes = decode(name, value);
-    if (bytes.length != length) {
-      throw new InvalidSecretException(name,
-          "must decode to exactly " + length + " bytes, but has " + bytes.length);
-    }
-    rejectRepeatedPattern(name, bytes);
-    return bytes;
-  }
-
   /**
    * Rejects placeholders such as all zero bytes or a short value repeated to the required length:
    * bytes that repeat with a period of at most half their length. For 32 random bytes the chance
