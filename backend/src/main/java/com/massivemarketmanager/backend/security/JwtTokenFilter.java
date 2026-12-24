@@ -1,6 +1,6 @@
 package com.massivemarketmanager.backend.security;
 
-import com.massivemarketmanager.backend.auth.TokenService;
+import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserRepository;
@@ -10,7 +10,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
-import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -25,27 +24,16 @@ import java.util.List;
 @RequiredArgsConstructor
 public class JwtTokenFilter extends OncePerRequestFilter {
 
-    private final TokenService tokenService;
+    private final AccessTokens accessTokens;
     private final UserRepository userRepository;
-
-    private static final String BEARER_PREFIX = "Bearer ";
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     @NonNull HttpServletResponse response,
                                     @NonNull FilterChain filterChain) throws ServletException, IOException {
 
-        String header = request.getHeader(HttpHeaders.AUTHORIZATION);
-
-        if (header == null || !header.startsWith(BEARER_PREFIX)) {
-            filterChain.doFilter(request, response);
-            return;
-        }
-
-        String jwt = header.substring(BEARER_PREFIX.length());
-
         // Validated and read in one step: a token that expires in between cannot cause an error.
-        User user = tokenService.userIdFromAccessToken(jwt)
+        User user = accessTokens.userIdOf(request)
                 .flatMap(userRepository::findById)
                 .orElse(null);
 

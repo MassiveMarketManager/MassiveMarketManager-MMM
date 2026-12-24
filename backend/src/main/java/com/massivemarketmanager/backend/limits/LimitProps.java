@@ -9,6 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * e.g. {@code app.limits.sign-in.burst} together with {@code .refill} and {@code .per}.
  *
  * @param allRequests  generous: the backend also serves the pages, and an office shares one address
+ * @param accountRequests requests with a valid access token, per account over all its tokens and addresses
  * @param failedSignIn wrong passwords per client over all addresses; the strongest protection of the
  *                     expensive password hashing
  * @param refund       successful sign-ins that give their attempt back, per account; without this
@@ -21,11 +22,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param forgetAfter  time without attempts after which the count starts again
  */
 @ConfigurationProperties(prefix = "app.limits")
-public record LimitProps(Rate allRequests, Rate signIn, Rate verify, Rate signUp, Rate refresh, Rate failedSignIn,
-    Rate refund, Rate knownDevice, Rate allSignUps, Integer freeAttempts, List<Duration> pauses, Duration forgetAfter) {
+public record LimitProps(Rate allRequests, Rate accountRequests, Rate signIn, Rate verify, Rate signUp, Rate refresh,
+    Rate failedSignIn, Rate refund, Rate knownDevice, Rate allSignUps, Integer freeAttempts, List<Duration> pauses,
+    Duration forgetAfter) {
 
   public LimitProps {
     allRequests = or(allRequests, new Rate(300, 1200, Duration.ofMinutes(1)));
+    accountRequests = or(accountRequests, new Rate(300, 1200, Duration.ofMinutes(1)));
     signIn = or(signIn, new Rate(20, 5, Duration.ofMinutes(1)));
     verify = or(verify, new Rate(10, 5, Duration.ofMinutes(1)));
     signUp = or(signUp, new Rate(5, 5, Duration.ofDays(1)));
@@ -46,7 +49,7 @@ public record LimitProps(Rate allRequests, Rate signIn, Rate verify, Rate signUp
   }
 
   public static LimitProps defaults() {
-    return new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null);
+    return new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null, null);
   }
 
   private static <T> T or(T value, T fallback) {

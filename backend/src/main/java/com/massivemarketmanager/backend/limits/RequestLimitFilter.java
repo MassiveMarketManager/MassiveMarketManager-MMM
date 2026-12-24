@@ -1,5 +1,6 @@
 package com.massivemarketmanager.backend.limits;
 
+import com.massivemarketmanager.backend.auth.AccessTokens;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,8 +18,13 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * The overall limit per client, for every path and before anything else happens: no body, no JSON, no
- * token check, no database. A refused request costs next to nothing.
+ * The overall limit per client, for every path and before anything else happens: no body is read and no
+ * database is asked. A refused request costs next to nothing.
+ *
+ * <p>A request with a valid access token counts for its account instead: nobody behind the same address
+ * can stop a signed-in user, and more addresses or tokens do not give an account more requests. An
+ * invalid, expired or forged token counts for the client. The check comes before the limit, so its cost
+ * is bounded: it decodes and parses at most 1024 characters and computes at most one HMAC.
  *
  * <p>A sign-in with a genuine {@link KnownDevices} cookie counts for the account it was issued for
  * instead, as long as that has something left. So nobody behind the same address can use up the
@@ -36,10 +42,16 @@ public class RequestLimitFilter extends OncePerRequestFilter {
   /** The {@link KnownDevices.Device} whose own limit has already paid for this request. */
   public static final String DEVICE = "com.massivemarketmanager.backend.limits.device";
 
-  private static final String SIGN_IN_PATH = "/api/auth/sign-in";
+  /** Set if the limit of an account has paid for this request, not the one of the client. */
+  static final String ACCOUNT = "com.massivemarketmanager.backend.limits.account";
+
+  private static final String AUTH_PATHS = "/api/auth/";
+  private static final String CURRENT_USER_PATH = AUTH_PATHS + "me";
+  private static final String SIGN_IN_PATH = AUTH_PATHS + "sign-in";
 
   private final Limiter limiter;
   private final KnownDevices knownDevices;
+  private final AccessTokens accessTokens;
 
   @Override
   protected void doFilterInternal(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response,
@@ -51,7 +63,14 @@ public class RequestLimitFilter extends OncePerRequestFilter {
       chain.doFilter(request, response);
       return;
     }
-    Duration wait = limiter.tryTake(ClientAddress.of(request), Limit.ALL_REQUESTS);
+    Long account = countsForTheClient(request.getRequestURI()) ? null : accessTokens.userIdOf(request).orElse(null);
+    Duration wait;
+    if (account == null) {
+      wait = limiter.tryTake(ClientAddress.of(request), Limit.ALL_REQUESTS);
+    } else {
+      request.setAttribute(ACCOUNT, account);
+      wait = limiter.tryTakeAccount(account); // if nothing is left, the client does not pay instead
+    }
     if (wait.isZero()) {
       chain.doFilter(request, response);
       return;
@@ -61,5 +80,14 @@ public class RequestLimitFilter extends OncePerRequestFilter {
     response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
     response.setContentType(MediaType.APPLICATION_JSON_VALUE);
     response.getWriter().write(BODY);
+  }
+
+  /**
+   * Signing in, up and out, confirming and refreshing: an access token must not lift their limits, and
+   * a stolen one that has used up the account's limit must not keep the owner from signing out. Another
+   * spelling of these paths counts for the account here and for the client in {@link LimitConfig}.
+   */
+  private static boolean countsForTheClient(String uri) {
+    return uri.startsWith(AUTH_PATHS) && !uri.equals(CURRENT_USER_PATH);
   }
 }

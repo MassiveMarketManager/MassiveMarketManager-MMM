@@ -3,14 +3,12 @@ package com.massivemarketmanager.backend.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.massivemarketmanager.backend.auth.RefreshTokenRepository;
-import com.massivemarketmanager.backend.auth.TokenServiceImpl;
+import com.massivemarketmanager.backend.auth.AccessTokens;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mockito;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -18,7 +16,6 @@ import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoCon
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.MutablePropertySources;
@@ -35,12 +32,8 @@ class SecretStartupTest {
   // PropertyPlaceholderAutoConfiguration: as in the application, an unknown placeholder is an error.
   @Configuration(proxyBeanMethods = false)
   @ImportAutoConfiguration(PropertyPlaceholderAutoConfiguration.class)
-  @Import(TokenServiceImpl.class)
+  @Import(AccessTokens.class)
   static class JwtOnly {
-    @Bean
-    RefreshTokenRepository refreshTokenRepository() {
-      return Mockito.mock(RefreshTokenRepository.class);
-    }
   }
 
   private static ConfigurableApplicationContext start(String jwtSecret) {

@@ -3,9 +3,9 @@ package com.massivemarketmanager.backend.exception;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.auth.AuthController;
 import com.massivemarketmanager.backend.auth.AuthService;
-import com.massivemarketmanager.backend.auth.TokenService;
 import com.massivemarketmanager.backend.auth.VerificationService;
 import com.massivemarketmanager.backend.config.SecurityConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
@@ -34,7 +34,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * verification the rejected value is the user's password. Uses the real application.properties.
  */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, GlobalExceptionHandler.class, Limiter.class, KnownDevices.class, TimeConfig.class})
+@Import({SecurityConfig.class, GlobalExceptionHandler.class, Limiter.class, KnownDevices.class, AccessTokens.class,
+    TimeConfig.class})
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
 @TestPropertySource(
@@ -49,7 +50,6 @@ class NoSecretsInLogsTest {
   @MockitoBean AuthService authService;
   @MockitoBean VerificationService verificationService;
   @MockitoBean CurrentUserService currentUserService;
-  @MockitoBean TokenService tokenService;
   @MockitoBean UserRepository userRepository;
 
   private int send(String path, String json) throws Exception {
