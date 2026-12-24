@@ -40,7 +40,7 @@ public class Limiter {
       new ThrottledWarning(log, "Requests without a public client address: is the reverse proxy sending it?");
   private final ThrottledWarning closed = new ThrottledWarning(log, "Sign-up is closed: the overall limit is used up");
 
-  private record Account(Bucket refunds, Bucket knownDevice) {
+  private record Account(Bucket refunds, Bucket knownDevice, Bucket requests) {
   }
 
   @Autowired
@@ -129,6 +129,11 @@ public class Limiter {
     account(accountId).knownDevice().addTokens(1);
   }
 
+  /** Any request with a valid access token: all tokens of the account, from every address, together. */
+  Duration tryTakeAccount(Long accountId) {
+    return tryTake(account(accountId).requests(), "ACCOUNT_REQUESTS");
+  }
+
   boolean mayRefund(Long accountId) {
     return account(accountId).refunds().tryConsume(1);
   }
@@ -166,7 +171,8 @@ public class Limiter {
   }
 
   private Account account(Long id) {
-    return accounts.get(id, _ -> new Account(bucket(props.refund()), bucket(props.knownDevice())));
+    return accounts.get(id,
+        _ -> new Account(bucket(props.refund()), bucket(props.knownDevice()), bucket(props.accountRequests())));
   }
 
   private Bucket bucket(Rate rate) {

@@ -102,6 +102,18 @@ class LimiterTest {
     assertThat(output.getAll()).contains("(accounts;"); // counters are lost: nobody may overlook that
   }
 
+  @Test
+  void theRequestsOfAnAccountHaveALimitOfTheirOwn() {
+    int allowed = 0;
+    for (int i = 0; i < 1000; i++) {
+      allowed += limiter.tryTakeAccount(1L).isZero() ? 1 : 0;
+    }
+    assertThat(allowed).isEqualTo(300);
+    assertThat(limiter.tryTakeAccount(1L)).isEqualTo(Duration.ofMillis(50)); // 1200 a minute
+    assertThat(limiter.tryTakeKnownDevice(1L)).as("signing in again").isZero();
+    assertThat(limiter.tryTakeAccount(2L)).as("another account").isZero();
+  }
+
   /** One customer can have 65,536 networks of the size that counts as one client. */
   @Test
   void anIpv6NetworkCannotMultiplyTheLimits() {

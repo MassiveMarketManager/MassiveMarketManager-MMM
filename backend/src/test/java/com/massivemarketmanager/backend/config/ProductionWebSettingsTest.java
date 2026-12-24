@@ -8,9 +8,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.auth.AuthController;
 import com.massivemarketmanager.backend.auth.AuthService;
-import com.massivemarketmanager.backend.auth.TokenService;
 import com.massivemarketmanager.backend.auth.VerificationService;
 import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.UserRepository;
@@ -42,7 +42,7 @@ import org.springframework.test.web.servlet.MockMvc;
  * token. Guards against settings that silently stop working, e.g. renamed property keys.
  */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, com.massivemarketmanager.backend.limits.Limiter.class, com.massivemarketmanager.backend.limits.KnownDevices.class, TimeConfig.class})
+@Import({SecurityConfig.class, AccessTokens.class, com.massivemarketmanager.backend.limits.Limiter.class, com.massivemarketmanager.backend.limits.KnownDevices.class, TimeConfig.class})
 // Spring Security and springdoc are not part of the @WebMvcTest slice in Spring Boot 4.
 @ImportAutoConfiguration({
     SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
@@ -60,7 +60,6 @@ class ProductionWebSettingsTest {
   @MockitoBean AuthService authService;
   @MockitoBean VerificationService verificationService;
   @MockitoBean CurrentUserService currentUserService;
-  @MockitoBean TokenService tokenService;
   @MockitoBean UserRepository userRepository;
 
   @Test

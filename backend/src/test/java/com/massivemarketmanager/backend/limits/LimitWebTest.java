@@ -2,25 +2,32 @@ package com.massivemarketmanager.backend.limits;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.auth.AuthController;
 import com.massivemarketmanager.backend.auth.AuthResponseDto;
 import com.massivemarketmanager.backend.auth.AuthService;
-import com.massivemarketmanager.backend.auth.TokenService;
 import com.massivemarketmanager.backend.auth.VerificationService;
 import com.massivemarketmanager.backend.config.SecurityConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
+import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.UserRepository;
 import com.massivemarketmanager.backend.user.User;
 import jakarta.servlet.http.Cookie;
 import java.net.URI;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,7 +48,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 /** Which request counts for which limit, and what a refused one gets. New counters for every test. */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, KnownDevices.class, TimeConfig.class})
+@Import({SecurityConfig.class, KnownDevices.class, AccessTokens.class, TimeConfig.class})
 @TestPropertySource(properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==",
     "app.auth.public-sign-up=open"}) // closed: SignUpByInvitationWebTest
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
@@ -61,13 +68,16 @@ class LimitWebTest {
     }
   }
 
-  private static final User OWNER = User.builder().id(1L).email("a@example.com").passwordHash("hash").build();
+  private static final User OWNER = User.builder().id(1L).email("a@example.com").passwordHash("hash")
+      .accountStatus(AccountStatus.ACTIVE).build();
+  private static final User NEIGHBOUR = User.builder().id(2L).email("b@example.com").passwordHash("hash")
+      .accountStatus(AccountStatus.ACTIVE).build();
 
   @Autowired MockMvc mvc;
   @Autowired KnownDevices devices;
+  @Autowired AccessTokens tokens;
   @MockitoBean AuthService authService;
   @MockitoBean VerificationService verificationService;
-  @MockitoBean TokenService tokenService;
   @MockitoBean CurrentUserService currentUserService;
   @MockitoBean UserRepository users;
 
@@ -76,6 +86,8 @@ class LimitWebTest {
     when(authService.signIn(any(), any(), any())).thenReturn(
         new AuthService.SignIn(new AuthResponseDto("a", "r", "Bearer", 900, null), devices.cookie(OWNER)));
     when(verificationService.verify(any(), any(), any())).thenReturn(OWNER);
+    when(users.findById(1L)).thenReturn(Optional.of(OWNER));
+    when(users.findById(2L)).thenReturn(Optional.of(NEIGHBOUR));
   }
 
   private MockHttpServletResponse send(String client, String path, String body) throws Exception {
@@ -83,10 +95,18 @@ class LimitWebTest {
   }
 
   private MockHttpServletResponse send(String client, String path, String body, String device) throws Exception {
+    return send(client, path, body, device, null);
+  }
+
+  private MockHttpServletResponse send(String client, String path, String body, String device, String token)
+      throws Exception {
     var result = mvc.perform(post(URI.create(path)).with(request -> {
       request.setRemoteAddr(client);
       if (device != null) {
         request.setCookies(new Cookie(KnownDevices.COOKIE, device));
+      }
+      if (token != null) {
+        request.addHeader("Authorization", "Bearer " + token);
       }
       return request;
     }).contentType(MediaType.APPLICATION_JSON).content(body)).andReturn();
@@ -202,6 +222,138 @@ class LimitWebTest {
       send("203.0.113.1", "/api/auth/logout", "{}");
     }
     assertThat(send("203.0.113.1", "/api/no/such/path", "{}", device).getStatus()).isEqualTo(429);
+  }
+
+  private static final String ME = "/api/auth/me";
+  private static final String LOGOUT = "{\"refreshToken\":\"r\"}";
+
+  /** @param token null for a request without one */
+  private MockHttpServletResponse read(String client, String path, String token) throws Exception {
+    return mvc.perform(get(URI.create(path)).with(request -> {
+      request.setRemoteAddr(client);
+      if (token != null) {
+        request.addHeader("Authorization", "Bearer " + token);
+      }
+      return request;
+    })).andReturn().getResponse();
+  }
+
+  /** How many of 400 requests are not refused with 429. */
+  private int served(String client, String path, String token) throws Exception {
+    int served = 0;
+    for (int i = 0; i < 400; i++) {
+      served += read(client, path, token).getStatus() == 429 ? 0 : 1;
+    }
+    return served;
+  }
+
+  /** An office or a mobile network: what others there send must not stop somebody who is signed in. */
+  @Test
+  void aSignedInUserIsServedWhenTheAddressHasNothingLeft() throws Exception {
+    assertThat(served("203.0.113.1", "/api/no/such/path", null)).isEqualTo(300);
+    assertThat(read("203.0.113.1", ME, null).getStatus()).isEqualTo(429);
+
+    assertThat(read("203.0.113.1", ME, tokens.create(OWNER).token()).getStatus()).isEqualTo(200);
+  }
+
+  /** The account pays for everything outside the auth endpoints, not only for {@link #ME}. */
+  @Test
+  void theAccountPaysForOtherPathsToo() throws Exception {
+    String token = tokens.create(OWNER).token();
+    served("203.0.113.1", "/api/no/such/path", null);
+    assertThat(read("203.0.113.1", "/api/users/me", null).getStatus()).as("the address").isEqualTo(429);
+
+    assertThat(served("203.0.113.1", "/api/users/me", token)).isEqualTo(300);
+    assertThat(read("198.51.100.1", "/api/users/me", token).getStatus()).as("an unused address").isEqualTo(429);
+  }
+
+  @Test
+  void allTokensOfAnAccountShareOneLimitOnEveryAddress() throws Exception {
+    String first = tokens.create(OWNER).token();
+    String second = tokens.create(OWNER).token();
+    int served = 0;
+    for (int i = 0; i < 400; i++) {
+      served += read("203.0.113." + i % 8, ME, i % 2 == 0 ? first : second).getStatus() == 200 ? 1 : 0;
+    }
+    assertThat(served).isEqualTo(300);
+
+    clearInvocations(users);
+    var refused = read("198.51.100.1", ME, first); // an address nobody has used: it does not pay instead
+    assertThat(refused.getStatus()).isEqualTo(429);
+    assertThat(refused.getContentAsString()).isEqualTo("{\"error\":\"TOO_MANY_ATTEMPTS\"}");
+    assertThat(refused.getHeader("Retry-After")).isEqualTo("1");
+    verifyNoInteractions(users); // token and limit are checked without the database
+
+    assertThat(read("203.0.113.1", ME, tokens.create(NEIGHBOUR).token()).getStatus()).isEqualTo(200);
+    assertThat(served("203.0.113.1", "/api/no/such/path", null)).as("the address has paid nothing").isEqualTo(300);
+  }
+
+  /** Otherwise a made-up token would be a way around the limit of the address. */
+  @Test
+  void aTokenThatIsNotValidCountsForTheAddress() throws Exception {
+    String secret = "dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==";
+    var forged = new AccessTokens("YW5vdGhlciBzZWNyZXQgb2YgdGhlIHRlc3RzLCAzMiBieXRlcw==", "mmm", 900).create(OWNER).token();
+    var expired = new AccessTokens(secret, "mmm", -1).create(OWNER).token();
+    var otherIssuer = new AccessTokens(secret, "someone-else", 900).create(OWNER).token();
+    var overlong = tokens.create(OWNER).token() + "a".repeat(1024);
+
+    // "crit":[null] in the header: jjwt 0.13.0 throws a ClassCastException, and no limit has counted yet
+    var strange = "eyJhbGciOiJIUzI1NiIsInAycyI6eyJrdHkiOiJFQyJ9LCJ4NXQiOiIiLCJjcml0IjpbbnVsbF19.eyJzdWIiOjF9.e30";
+
+    int client = 1;
+    var invalid = Map.of("forged", forged, "expired", expired, "other issuer", otherIssuer, "overlong", overlong,
+        "strange", strange, "nonsense", "nonsense", "empty", "");
+    for (var token : invalid.entrySet()) {
+      assertThat(served("203.0.113." + client++, "/api/no/such/path", token.getValue())).as(token.getKey()).isEqualTo(300);
+    }
+    assertThat(served("203.0.113.1", ME, tokens.create(OWNER).token())).as("the account has paid nothing").isEqualTo(300);
+  }
+
+  /** Somebody with an account of their own must not get more attempts on others. */
+  @Test
+  void anAccessTokenDoesNotLiftTheLimitsOfTheAuthEndpoints() throws Exception {
+    String token = tokens.create(NEIGHBOUR).token();
+    var limits = Map.of("sign-in", 20, "verify", 10, "sign-up", 5, "refresh", 60);
+    var bodies = Map.of("sign-in", SIGN_IN, "verify", VERIFY, "sign-up", "{\"email\":\"a@example.com\"}",
+        "refresh", LOGOUT);
+    int client = 1;
+    for (String prefix : List.of("/api/auth/", "/api/%61uth/")) { // the filter recognises only the first
+      for (var limit : limits.entrySet()) {
+        String address = "203.0.113." + client++;
+        String path = prefix + limit.getKey();
+        int allowed = 0;
+        for (int i = 0; i < 70; i++) {
+          allowed += send(address, path, bodies.get(limit.getKey()), null, token).getStatus() == 429 ? 0 : 1;
+        }
+        assertThat(allowed).as(path).isEqualTo(limit.getValue());
+      }
+    }
+  }
+
+  /** The overall limit of the address applies to them as well, whatever the spelling. */
+  @Test
+  void theAuthEndpointsNeedSomethingLeftOfTheAddress() throws Exception {
+    String token = tokens.create(OWNER).token();
+    served("203.0.113.1", "/api/no/such/path", null);
+
+    for (String prefix : List.of("/api/auth/", "/api/%61uth/")) {
+      assertThat(send("203.0.113.1", prefix + "sign-in", SIGN_IN, null, token).getStatus()).as(prefix).isEqualTo(429);
+      assertThat(send("203.0.113.1", prefix + "logout", LOGOUT, null, token).getStatus()).as(prefix).isEqualTo(429);
+      assertThat(send("203.0.113.1", prefix + "verify/check", "{\"token\":\"t\"}", null, token).getStatus())
+          .as(prefix).isEqualTo(429);
+    }
+    verify(authService, never()).signIn(any(), any(), any());
+    assertThat(send("203.0.113.2", "/api/%61uth/sign-in", SIGN_IN, null, token).getStatus()).as("control").isEqualTo(200);
+  }
+
+  /** Whoever has stolen an access token can use up the limit, but not keep the owner from signing out. */
+  @Test
+  void signingOutAndInWorksWhenTheAccountHasNothingLeft() throws Exception {
+    String token = tokens.create(OWNER).token();
+    assertThat(served("198.51.100.1", ME, token)).isEqualTo(300);
+
+    assertThat(send("203.0.113.1", "/api/auth/logout", LOGOUT, null, token).getStatus()).isEqualTo(204);
+    assertThat(send("203.0.113.1", "/api/auth/sign-in", SIGN_IN, null, token).getStatus()).isEqualTo(200);
   }
 
   /** So the first sign-in after the confirmation is safe from neighbours as well. */

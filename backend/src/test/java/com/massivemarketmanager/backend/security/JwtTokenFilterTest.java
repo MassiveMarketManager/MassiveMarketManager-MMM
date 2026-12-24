@@ -7,7 +7,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.massivemarketmanager.backend.auth.TokenService;
+import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserRepository;
@@ -23,12 +23,17 @@ import org.springframework.security.core.context.SecurityContextHolder;
 
 class JwtTokenFilterTest {
 
-  private final TokenService tokenService = mock(TokenService.class);
+  private final AccessTokens accessTokens =
+      new AccessTokens("dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", "mmm", 900);
   private final UserRepository userRepository = mock(UserRepository.class);
 
   @AfterEach
   void clearContext() {
     SecurityContextHolder.clearContext();
+  }
+
+  private String tokenOf(long userId) {
+    return accessTokens.create(User.builder().id(userId).build()).token();
   }
 
   private MockFilterChain filter(String authorizationHeader) throws Exception {
@@ -37,7 +42,7 @@ class JwtTokenFilterTest {
       request.addHeader("Authorization", authorizationHeader);
     }
     var chain = new MockFilterChain();
-    new JwtTokenFilter(tokenService, userRepository)
+    new JwtTokenFilter(accessTokens, userRepository)
         .doFilter(request, new MockHttpServletResponse(), chain);
     assertThat(chain.getRequest()).as("the request always continues down the chain").isNotNull();
     return chain;
@@ -46,12 +51,11 @@ class JwtTokenFilterTest {
   @ParameterizedTest
   @EnumSource(AccountStatus.class)
   void authenticatesOnlyActiveAccounts(AccountStatus status) throws Exception {
-    when(tokenService.userIdFromAccessToken("valid")).thenReturn(Optional.of(7L));
     var user = User.builder().id(7L).email("alice@example.com").passwordHash("hash").build();
     user.setAccountStatus(status);
     when(userRepository.findById(7L)).thenReturn(Optional.of(user));
 
-    filter("Bearer valid");
+    filter("Bearer " + tokenOf(7));
 
     if (status == AccountStatus.ACTIVE) {
       assertThat(SecurityContextHolder.getContext().getAuthentication()).isNotNull();
@@ -62,8 +66,6 @@ class JwtTokenFilterTest {
 
   @Test
   void invalidTokenLeavesTheRequestAnonymous() throws Exception {
-    when(tokenService.userIdFromAccessToken("invalid")).thenReturn(Optional.empty());
-
     filter("Bearer invalid");
 
     assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
@@ -72,20 +74,22 @@ class JwtTokenFilterTest {
 
   @Test
   void unknownUserLeavesTheRequestAnonymous() throws Exception {
-    when(tokenService.userIdFromAccessToken("orphan")).thenReturn(Optional.of(99L));
     when(userRepository.findById(99L)).thenReturn(Optional.empty());
 
-    filter("Bearer orphan");
+    filter("Bearer " + tokenOf(99));
 
     assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    verify(userRepository).findById(99L);
   }
 
   @Test
   void requestWithoutBearerTokenIsNotInspected() throws Exception {
     filter(null);
-    filter("Basic dXNlcjpwYXNz");
+    filter("x"); // shorter than the prefix
+    filter("Basic " + tokenOf(7));
+    filter("Digest " + tokenOf(7)); // as long as "Bearer ": only the name of the scheme is wrong
 
     assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
-    verify(tokenService, never()).userIdFromAccessToken(any());
+    verify(userRepository, never()).findById(any());
   }
 }
