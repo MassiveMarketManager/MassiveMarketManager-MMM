@@ -1,6 +1,7 @@
 package com.massivemarketmanager.backend.auth;
 
 import static com.massivemarketmanager.backend.auth.SessionRepository.LIVE;
+import static com.massivemarketmanager.backend.auth.SessionRepository.OPEN;
 
 import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
@@ -37,8 +38,7 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
   Optional<Instant> findExchangedAt(@Param("tokenHash") String tokenHash, @Param("now") Instant now,
       @Param("activeSince") Instant activeSince);
 
-  /** The user of the token's session if that is live, whether the token was exchanged or not. */
-  @Query("select s.user.id from RefreshToken t join t.session s where t.tokenHash = :tokenHash and " + LIVE)
-  Optional<Long> findUserOfLiveSession(@Param("tokenHash") String tokenHash, @Param("now") Instant now,
-      @Param("activeSince") Instant activeSince);
+  /** The user of the token's session if that is open, whether the token was exchanged or not. */
+  @Query("select s.user.id from RefreshToken t join t.session s where t.tokenHash = :tokenHash and " + OPEN)
+  Optional<Long> findUserOfOpenSession(@Param("tokenHash") String tokenHash, @Param("now") Instant now);
 }

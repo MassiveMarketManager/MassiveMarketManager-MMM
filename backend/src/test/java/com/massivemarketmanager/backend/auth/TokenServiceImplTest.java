@@ -113,7 +113,7 @@ class TokenServiceImplTest {
   @Test
   void aRepeatedRequestIsJudgedByItsArrival() {
     when(refreshTokens.findExchangedAt(eq(HASH), any(), any())).thenReturn(Optional.of(arrivedAt.minusSeconds(5)));
-    when(refreshTokens.findUserOfLiveSession(eq(HASH), any(), any())).thenReturn(Optional.of(42L));
+    when(refreshTokens.findUserOfOpenSession(eq(HASH), any())).thenReturn(Optional.of(42L));
 
     assertThatThrownBy(() -> serviceThatWaits().refresh("t", 0)).hasMessage("REFRESH_TOKEN_ALREADY_EXCHANGED");
 

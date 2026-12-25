@@ -10,11 +10,14 @@ import org.springframework.data.repository.query.Param;
 
 public interface SessionRepository extends JpaRepository<Session, Long> {
 
+  /** For a {@code Session s}: not ended, and its maximum lifetime not over. Enough for signing out. */
+  String OPEN = "s.endedAt is null and s.expiresAt > :now";
+
   /**
-   * The only definition of a live session, for a {@code Session s}: not ended, its maximum lifetime not
-   * over, and active recently enough. {@code activeSince} is {@code now} minus the longest inactivity.
+   * The only definition of a live session, for a {@code Session s}: open, and active recently enough.
+   * {@code activeSince} is {@code now} minus the longest inactivity.
    */
-  String LIVE = "s.endedAt is null and s.expiresAt > :now and s.lastActivityAt > :activeSince";
+  String LIVE = OPEN + " and s.lastActivityAt > :activeSince";
 
   /** Checked for every request with an access token: one query, and only the fields that are needed. */
   @Query("select new com.massivemarketmanager.backend.user.CurrentUser(u.id, u.role, s.id) "
@@ -35,8 +38,7 @@ public interface SessionRepository extends JpaRepository<Session, Long> {
 
   /** Only for a caller that holds the lock on the user row, see TokenService.endAllSessions. */
   @Modifying
-  @Query("update Session s set s.endedAt = :now "
-      + "where s.user.id = :userId and s.endedAt is null and s.expiresAt > :now")
+  @Query("update Session s set s.endedAt = :now where s.user.id = :userId and " + OPEN)
   int endAll(@Param("userId") Long userId, @Param("now") Instant now);
 
   /** Periodic clean-up; the tokens go with their session (ON DELETE CASCADE). */

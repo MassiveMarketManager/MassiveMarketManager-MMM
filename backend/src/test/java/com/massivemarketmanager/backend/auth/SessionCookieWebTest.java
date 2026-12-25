@@ -178,7 +178,7 @@ class SessionCookieWebTest {
       return 1;
     });
     when(refreshTokens.findSession(hash)).thenReturn(Optional.of(session));
-    when(refreshTokens.findUserOfLiveSession(eq(hash), any(), any())).thenReturn(Optional.of(7L));
+    when(refreshTokens.findUserOfOpenSession(eq(hash), any())).thenReturn(Optional.of(7L));
     when(sessions.endAll(eq(7L), any())).thenReturn(1);
   }
 
@@ -374,7 +374,7 @@ class SessionCookieWebTest {
   @Test
   void signingOutEndsTheSessionsOfEveryGenuineCookie() throws Exception {
     String bobs = signer.issue(80, 8, session.getExpiresAt());
-    when(refreshTokens.findUserOfLiveSession(eq(SecureTokens.sha256Hex(bobs)), any(), any())).thenReturn(Optional.of(8L));
+    when(refreshTokens.findUserOfOpenSession(eq(SecureTokens.sha256Hex(bobs)), any())).thenReturn(Optional.of(8L));
     when(sessions.endAll(eq(8L), any())).thenReturn(1);
 
     var response = send(withCsrf(post(LOGOUT)).cookie(refreshCookie(token), refreshCookie(bobs)));

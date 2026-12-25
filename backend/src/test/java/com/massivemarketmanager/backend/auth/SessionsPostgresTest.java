@@ -44,6 +44,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -321,6 +322,23 @@ class SessionsPostgresTest extends PostgresTestDatabase {
     assertThat(openSessions(user)).isZero();
   }
 
+  /** Nobody uses that session any more. Unlike a sign-out, the alarm must not end anything then. */
+  @ParameterizedTest
+  @ValueSource(ints = {60, 200})
+  void anExchangedTokenOfAnInactiveSessionRaisesNoAlarm(int minutes) throws Exception {
+    var user = account();
+    var exchanged = signIn(user);
+    refresh(exchanged);
+    clock.advance(Duration.ofMinutes(minutes));
+    var otherDevice = signIn(user);
+
+    assertThat(outcome(exchanged)).isEqualTo(REFUSED);
+
+    assertThat(alarms.of(user)).isZero();
+    assertThat(isLive(subject(otherDevice))).isTrue();
+    assertThat(outcome(otherDevice)).isEqualTo(OK);
+  }
+
   /** 409 would promise the page that its session goes on. */
   @Test
   void aTokenExchangedAMomentAgoIsInvalidOnceItsSessionHasEnded() throws Exception {
@@ -452,11 +470,55 @@ class SessionsPostgresTest extends PostgresTestDatabase {
     assertThat(alarms.of(user)).isZero();
   }
 
-  @Test
-  void signingOutWithATokenThatIsNoLongerValidEndsNothing() {
+  /** The sign-out could not reach the server and is finished later: the other device must not stay signed in. */
+  @ParameterizedTest
+  @CsvSource({"61, false", "200, false", "239, false", "61, true", "200, true"})
+  void aLateSignOutStillEndsTheOtherDevice(int minutes, boolean exchanged) throws Exception {
+    var user = account();
+    var here = signIn(user);
+    var session = subject(here);
+    if (exchanged) {
+      refresh(here);
+    }
+    clock.advance(Duration.ofMinutes(minutes - 5));
+    var otherDevice = signIn(user);
+    clock.advance(Duration.ofMinutes(5));
+    assertThat(isLive(session)).as("inactive for too long").isFalse();
+    assertThat(isAccepted(otherDevice.access().token())).as("control").isTrue();
+
+    service.signOut(here.refreshToken());
+
+    assertThat(openSessions(user)).isZero();
+    assertThat(isAccepted(otherDevice.access().token())).isFalse();
+    assertThat(outcome(otherDevice)).isEqualTo(REFUSED);
+    assertThat(alarms.of(user)).isZero();
+  }
+
+  /** @param seconds after the end */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 1800})
+  void afterTheFourHoursATokenSignsNobodyOut(int seconds) {
+    var user = account();
+    var old = signIn(user);
+    clock.advance(LIFETIME.minusMinutes(5));
+    var newer = signIn(user);
+    var newSession = subject(newer);
+    clock.advance(Duration.ofMinutes(5).plusSeconds(seconds));
+
+    service.signOut(old.refreshToken());
+
+    assertThat(isLive(newSession)).isTrue();
+    assertThat(outcome(newer)).isEqualTo(OK);
+  }
+
+  /** @param minutes between the end of the session and the new sign-in */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 30, 61, 200})
+  void signingOutWithATokenThatIsNoLongerValidEndsNothing(int minutes) {
     var user = account();
     var old = signIn(user);
     service.signOut(old.refreshToken());
+    clock.advance(Duration.ofMinutes(minutes));
     var newSession = signIn(user);
 
     assertThatCode(() -> {
@@ -654,6 +716,26 @@ class SessionsPostgresTest extends PostgresTestDatabase {
     assertThat(outcome).isEqualTo(REFUSED);
     assertThat(isLive(subject(newer.get()))).isTrue();
     assertThat(alarms.of(user)).isZero();
+  }
+
+  /** The same for a sign-out, in time or late. */
+  @ParameterizedTest
+  @ValueSource(ints = {5, 61})
+  void aSignOutDoesNotEndASignInThatIsNewerThanItsSession(int minutes) throws Exception {
+    var user = account();
+    var old = signIn(user);
+    clock.advance(Duration.ofMinutes(minutes));
+    var newer = new AtomicReference<Tokens>();
+
+    whileUncommitted(() -> users.lockById(user.getId()), () -> {
+      service.signOut(old.refreshToken());
+      return true;
+    }, () -> {
+      service.endAllSessions(user.getId());
+      newer.set(signIn(user));
+    });
+
+    assertThat(isLive(subject(newer.get()))).isTrue();
   }
 
   @Test

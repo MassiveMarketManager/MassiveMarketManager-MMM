@@ -55,8 +55,10 @@ public interface TokenService {
   Optional<CurrentUser> findSignedIn(AccessTokens.Subject subject);
 
   /**
-   * Ends all sessions of the user the token belongs to, also if it was already exchanged. Does nothing
-   * if the token is unknown or its session is not live.
+   * Ends all sessions of the user the token belongs to, also if it was already exchanged or its session
+   * has been inactive for too long: a sign-out that could not reach the server is finished later, and
+   * must still end the sessions on other devices. Does nothing if the token is unknown, or if its session
+   * was ended or its maximum lifetime is over.
    */
   void signOut(String refreshToken);
 
