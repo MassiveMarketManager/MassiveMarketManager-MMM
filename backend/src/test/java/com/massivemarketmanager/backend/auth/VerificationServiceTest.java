@@ -38,14 +38,14 @@ class VerificationServiceTest {
 
   private final EmailVerificationTokenRepository repo = mock(EmailVerificationTokenRepository.class);
   private final UserRepository users = mock(UserRepository.class);
-  private final RefreshTokenRepository refreshTokens = mock(RefreshTokenRepository.class);
+  private final TokenService sessions = mock(TokenService.class);
   private final PwnedPasswords pwned = mock(PwnedPasswords.class);
   private final PasswordEncoder encoder = spy(new BCryptPasswordEncoder(4)); // fast for tests
   private final AuthMailOutbox mails = mock(AuthMailOutbox.class);
   private final VerificationService service = service(PublicSignUp.OPEN);
 
   private VerificationService service(String publicSignUp) {
-    return new VerificationService(repo, users, refreshTokens, new PasswordBlocklist(), pwned, encoder,
+    return new VerificationService(repo, users, sessions, new PasswordBlocklist(), pwned, encoder,
         TransactionOperations.withoutTransaction(), mails, new PublicSignUp(publicSignUp), CLOCK);
   }
 
@@ -89,7 +89,7 @@ class VerificationServiceTest {
     assertThat(encoder.matches(NEW_PASSWORD, user.getPasswordHash())).isTrue();
     assertThat(token.isUsed()).isTrue();
     verify(repo).voidOtherTokens(eq(user), eq(TokenPurpose.SIGN_UP), eq(10L), any());
-    verify(refreshTokens).revokeAllByUserId(1L);
+    verify(sessions).endAllSessions(1L);
     verify(mails).accountActivated(EMAIL);
   }
 

@@ -2,116 +2,122 @@ package com.massivemarketmanager.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
-import com.massivemarketmanager.backend.config.InvalidSecretException;
+import com.massivemarketmanager.backend.limits.MutableClock;
 import com.massivemarketmanager.backend.user.User;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.security.Keys;
-import java.security.SecureRandom;
+import com.massivemarketmanager.backend.user.UserRepository;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.Base64;
-import java.util.Date;
-import javax.crypto.SecretKey;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
 
+/** What needs no database; the rest is in SessionsPostgresTest. Valid access tokens: AccessTokensTest. */
 class TokenServiceImplTest {
 
-  private static TokenServiceImpl serviceWithSecret(String secret) {
-    var service = new TokenServiceImpl(null);
-    ReflectionTestUtils.setField(service, "jwtSecretB64", secret);
-    ReflectionTestUtils.setField(service, "issuer", "mmm");
-    ReflectionTestUtils.setField(service, "accessTtlSec", 900L);
-    return service;
-  }
-
-  private static String randomBase64Url(int bytes) {
-    byte[] b = new byte[bytes];
-    new SecureRandom().nextBytes(b);
-    return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
-  }
+  private final SessionRepository sessions = mock(SessionRepository.class);
+  private final RefreshTokenRepository refreshTokens = mock(RefreshTokenRepository.class);
+  private final UserRepository users = mock(UserRepository.class);
+  private final AccessTokens accessTokens =
+      new AccessTokens("dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", "mmm", 900, Clock.systemUTC());
+  private final RefreshTokenSigner signer =
+      new RefreshTokenSigner("dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", Clock.systemUTC());
+  private final TokenServiceImpl service = new TokenServiceImpl(sessions, refreshTokens, users, accessTokens, signer,
+      TransactionOperations.withoutTransaction(), mock(ApplicationEventPublisher.class), Clock.systemUTC(),
+      Duration.ofHours(4), Duration.ofHours(1));
 
   @Test
-  void initFailsForAShortSecret() {
-    var service = serviceWithSecret(randomBase64Url(16));
-
-    assertThatThrownBy(service::init)
-        .isInstanceOf(InvalidSecretException.class)
-        .hasMessage("JWT_SECRET must decode to at least 32 bytes, but has 16");
-  }
-
-  @Test
-  void initFailsForAMissingOrMalformedSecret() {
-    assertThatThrownBy(serviceWithSecret("")::init).isInstanceOf(InvalidSecretException.class);
-    assertThatThrownBy(serviceWithSecret("root")::init).isInstanceOf(InvalidSecretException.class);
-    assertThatThrownBy(serviceWithSecret("%%%%")::init).isInstanceOf(InvalidSecretException.class);
-  }
-
-  @Test
-  void tokensSignedWithAValidSecretVerify() {
-    var service = serviceWithSecret(randomBase64Url(48));
-    service.init();
-    User user = User.builder().id(42L).email("alice@example.com").passwordHash("hash").build();
-
-    String token = service.createAccessToken(user).token();
-
-    assertThat(service.validateAccessToken(token)).isTrue();
-    assertThat(service.userIdFromAccessToken(token)).contains(42L);
-
-    // The payload is readable by anyone holding the token: no e-mail address, no role.
-    String payload = new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]),
-        java.nio.charset.StandardCharsets.UTF_8);
-    assertThat(payload).doesNotContain("alice@example.com", "\"email\"", "\"role\"");
-  }
-
-  @Test
-  void onlyHs256AccessTokensOfThisApiAreAccepted() {
-    String secret = randomBase64Url(64); // long enough for HS256, HS384 and HS512
-    var service = serviceWithSecret(secret);
-    service.init();
-    SecretKey key = Keys.hmacShaKeyFor(Base64.getUrlDecoder().decode(secret));
-    Date inAMinute = Date.from(Instant.now().plusSeconds(60));
-
-    String valid = base(key).compact();
-    assertThat(service.validateAccessToken(valid)).isTrue();
-    assertThat(service.userIdFromAccessToken(valid)).contains(7L);
-
-    var rejected = java.util.Map.of(
-        "HS384", base(key).signWith(key, Jwts.SIG.HS384).compact(),
-        "HS512", base(key).signWith(key, Jwts.SIG.HS512).compact(),
-        "other issuer", base(key).issuer("someone-else").compact(),
-        "no issuer", base(key).issuer(null).compact(),
-        "other audience", base(key).audience().single("another-service").compact(),
-        "no expiry", base(key).expiration(null).compact(),
-        "expired", base(key).expiration(Date.from(Instant.now().minusSeconds(1))).compact(),
-        "unsigned", Jwts.builder().subject("7").issuer("mmm").audience().add("mmm-api").and()
-            .expiration(inAMinute).compact(),
-        "non-numeric subject", base(key).subject("admin").compact(),
-        "garbage", "not.a.jwt");
-    rejected.forEach((label, token) -> {
-      assertThat(service.validateAccessToken(token)).as(label).isFalse();
-      assertThat(service.userIdFromAccessToken(token)).as(label).isEmpty();
+  void bothTokensAreTheUsersAndForTheNewSession() {
+    when(users.lockForSignIn(42L, "checked")).thenReturn(Optional.of(42L));
+    when(sessions.save(any())).thenAnswer(inv -> {
+      Session session = inv.getArgument(0);
+      ReflectionTestUtils.setField(session, "id", 420L);
+      return session;
     });
-    assertThat(service.validateAccessToken(
-        Jwts.builder().subject("7").issuer("mmm").expiration(inAMinute)
-            .signWith(key, Jwts.SIG.HS256).compact())).as("no audience").isFalse();
+
+    var tokens = service.startSession(User.builder().id(42L).passwordHash("checked").build()).orElseThrow();
+
+    assertThat(accessTokens.subject(tokens.access().token())).contains(new AccessTokens.Subject(42, 420));
+    assertThat(signer.read(tokens.refreshToken()))
+        .contains(new RefreshTokenSigner.Genuine(420, 42, tokens.refreshToken()));
   }
 
-  /** A valid access token for {@code key}; tests change one property at a time. */
-  private static io.jsonwebtoken.JwtBuilder base(SecretKey key) {
-    return Jwts.builder().subject("7").issuer("mmm").audience().add("mmm-api").and()
-        .expiration(Date.from(Instant.now().plusSeconds(60)))
-        .signWith(key, Jwts.SIG.HS256);
+  /** A negative value would put the last activity into the future. */
+  @ParameterizedTest
+  @ValueSource(longs = {-1, 3601, Long.MIN_VALUE, Long.MAX_VALUE})
+  void anImpossibleInactivityIsRefusedAndNothingIsExchanged(long inactiveSeconds) {
+    assertThatThrownBy(() -> service.refresh("t", inactiveSeconds)).hasMessage("INVALID_INACTIVITY");
+    verifyNoInteractions(refreshTokens, sessions);
   }
 
+  @ParameterizedTest
+  @ValueSource(longs = {0, 3600})
+  void theLimitsOfInactivityAreAccepted(long inactiveSeconds) {
+    assertThatThrownBy(() -> service.refresh("unknown", inactiveSeconds)).hasMessage("INVALID_REFRESH_TOKEN");
+  }
+
+  // ----- a request that waits 12 seconds for a database connection -----
+
+  private static final Duration WAIT = Duration.ofSeconds(12);
+  private static final String HASH = SecureTokens.sha256Hex("t");
+
+  private final MutableClock clock = new MutableClock();
+  private final Instant arrivedAt = clock.instant();
+  private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+
+  private TokenServiceImpl serviceThatWaits() {
+    var transactions = new TransactionOperations() {
+      @Override
+      public <T> T execute(TransactionCallback<T> action) {
+        clock.advance(WAIT);
+        return TransactionOperations.withoutTransaction().execute(action);
+      }
+    };
+    return new TokenServiceImpl(sessions, refreshTokens, users, accessTokens, signer, transactions, events, clock,
+        Duration.ofHours(4), Duration.ofHours(1));
+  }
+
+  /** Otherwise the ten seconds for a repeated request would be over before the exchange. */
   @Test
-  void tokensSignedWithAnotherSecretAreRejected() {
-    var signer = serviceWithSecret(randomBase64Url(48));
-    signer.init();
-    var verifier = serviceWithSecret(randomBase64Url(48));
-    verifier.init();
-    User user = User.builder().id(1L).email("bob@example.com").passwordHash("hash").build();
+  void theExchangeCountsFromWhenItHappensAndTheActivityFromTheArrival() throws Exception {
+    Instant now = arrivedAt.plus(WAIT);
+    Instant activeSince = now.minus(Duration.ofHours(1));
+    var session = new Session(User.builder().id(42L).build(), arrivedAt, arrivedAt.plus(Duration.ofHours(4)));
+    ReflectionTestUtils.setField(session, "id", 420L);
+    when(refreshTokens.exchange(any(), any(), any())).thenReturn(1);
+    when(sessions.recordActivity(any(), any(), any(), any())).thenReturn(1);
+    when(refreshTokens.findSession(HASH)).thenReturn(Optional.of(session));
 
-    assertThat(verifier.validateAccessToken(signer.createAccessToken(user).token())).isFalse();
+    serviceThatWaits().refresh("t", 300);
+
+    verify(refreshTokens).exchange(HASH, now, activeSince);
+    verify(sessions).recordActivity(HASH, arrivedAt.minusSeconds(300), now, activeSince);
+    verify(refreshTokens).save(argThat(t -> t.getCreatedAt().equals(now)));
+  }
+
+  /** It arrived 5 seconds after the exchange; that it then waited does not make it a theft. */
+  @Test
+  void aRepeatedRequestIsJudgedByItsArrival() {
+    when(refreshTokens.findExchangedAt(eq(HASH), any(), any())).thenReturn(Optional.of(arrivedAt.minusSeconds(5)));
+    when(refreshTokens.findUserOfOpenSession(eq(HASH), any())).thenReturn(Optional.of(42L));
+
+    assertThatThrownBy(() -> serviceThatWaits().refresh("t", 0)).hasMessage("REFRESH_TOKEN_ALREADY_EXCHANGED");
+
+    verify(sessions, never()).endAll(any(), any());
+    verifyNoInteractions(events);
   }
 }

@@ -83,8 +83,8 @@ class InvitationContextPostgresTest extends PostgresTestDatabase {
       assertThat(context).isNotInstanceOf(WebApplicationContext.class);
       assertThat(context.getBean(InvitationService.class)).isNotNull();
       for (Class<?> part : new Class<?>[] {ScheduledAnnotationBeanPostProcessor.class, AuthMailWorker.class,
-          VerificationService.class, AuthService.class, AuthController.class, TokenService.class, JavaMailSender.class,
-          PasswordEncoder.class, PwnedPasswords.class}) {
+          VerificationService.class, AuthService.class, AuthController.class, TokenService.class, AccessTokens.class,
+          JavaMailSender.class, PasswordEncoder.class, PwnedPasswords.class}) {
         assertThat(context.getBeanNamesForType(part)).as(part.getSimpleName()).isEmpty();
       }
       // Without this, a unique violation quotes the address in its message.

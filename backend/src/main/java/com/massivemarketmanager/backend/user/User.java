@@ -32,6 +32,7 @@ public class User {
     private String email;
 
     /** Null until the e-mail address is confirmed: the password is chosen then (#102). */
+    @JsonIgnore
     @Column(name = "password_hash")
     private String passwordHash;
 

@@ -16,7 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
- * Counts per client, per account and overall, in memory: there is one instance, and a restart may
+ * Counts per client, account and session and overall, in memory: there is one instance, and a restart may
  * forget. The number of remembered clients is bounded, or an attacker with many addresses could use
  * up the memory.
  */
@@ -32,6 +32,7 @@ public class Limiter {
   private final TimeMeter time;
   private final Cache<String, Map<Limit, Bucket>> clients;
   private final Cache<Long, Account> accounts;
+  private final Cache<Long, Bucket> sessions;
   private final Bucket signUps;
 
   private final ThrottledWarning reached = new ThrottledWarning(log, "A request limit was reached");
@@ -40,7 +41,7 @@ public class Limiter {
       new ThrottledWarning(log, "Requests without a public client address: is the reverse proxy sending it?");
   private final ThrottledWarning closed = new ThrottledWarning(log, "Sign-up is closed: the overall limit is used up");
 
-  private record Account(Bucket refunds, Bucket knownDevice) {
+  private record Account(Bucket refunds, Bucket knownDevice, Bucket requests, Bucket refreshes) {
   }
 
   @Autowired
@@ -66,6 +67,8 @@ public class Limiter {
         .evictionListener((String _, Map<Limit, Bucket> _, RemovalCause cause) -> warnIfFull(cause, "clients")).build();
     accounts = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterAccess(IDLE)
         .evictionListener((Long _, Account _, RemovalCause cause) -> warnIfFull(cause, "accounts")).build();
+    sessions = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterAccess(IDLE)
+        .evictionListener((Long _, Bucket _, RemovalCause cause) -> warnIfFull(cause, "sessions")).build();
     signUps = bucket(props.allSignUps());
   }
 
@@ -91,6 +94,10 @@ public class Limiter {
 
   long rememberedAccounts() {
     return accounts.estimatedSize();
+  }
+
+  long rememberedSessions() {
+    return sessions.estimatedSize();
   }
 
   /** Counts one request and returns zero, or counts nothing and returns the time to wait. */
@@ -127,6 +134,28 @@ public class Limiter {
 
   void giveBackKnownDevice(Long accountId) {
     account(accountId).knownDevice().addTokens(1);
+  }
+
+  /** Any request with a valid access token: all tokens of the account, from every address, together. */
+  Duration tryTakeAccount(Long accountId) {
+    return tryTake(account(accountId).requests(), "ACCOUNT_REQUESTS");
+  }
+
+  /**
+   * A refresh or sign-out: counts for the session and for all sessions of the account together, or for
+   * neither. Only for ids from a genuine cookie; anything else could fill the memory.
+   */
+  Duration tryTakeSession(long sessionId, long accountId) {
+    Bucket session = sessions.get(sessionId, _ -> bucket(props.sessionRefresh()));
+    Duration wait = tryTake(session, "SESSION_REFRESH");
+    if (!wait.isZero()) {
+      return wait;
+    }
+    wait = tryTake(account(accountId).refreshes(), "ACCOUNT_REFRESH");
+    if (!wait.isZero()) {
+      session.addTokens(1);
+    }
+    return wait;
   }
 
   boolean mayRefund(Long accountId) {
@@ -166,7 +195,8 @@ public class Limiter {
   }
 
   private Account account(Long id) {
-    return accounts.get(id, _ -> new Account(bucket(props.refund()), bucket(props.knownDevice())));
+    return accounts.get(id, _ -> new Account(bucket(props.refund()), bucket(props.knownDevice()),
+        bucket(props.accountRequests()), bucket(props.accountRefresh())));
   }
 
   private Bucket bucket(Rate rate) {

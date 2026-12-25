@@ -56,7 +56,8 @@ import org.springframework.transaction.support.TransactionOperations;
  */
 @WebMvcTest(controllers = AuthController.class)
 @Import({SecurityConfig.class, PasswordConfig.class, AuthService.class, UserMapperImpl.class,
-    AuthEnumerationWebTest.NoTransactions.class, Limiter.class, SignInGuard.class, KnownDevices.class})
+    AuthEnumerationWebTest.NoTransactions.class, Limiter.class, SignInGuard.class, KnownDevices.class,
+    AccessTokens.class, RefreshTokenSigner.class})
 @TestPropertySource(properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==",
     "app.auth.public-sign-up=open", // closed: SignUpByInvitationWebTest
     "app.limits.all-sign-ups.burst=1000", "app.limits.all-sign-ups.refill=1000", "app.limits.all-sign-ups.per=1m"})

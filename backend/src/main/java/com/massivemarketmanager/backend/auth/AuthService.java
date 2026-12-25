@@ -6,9 +6,7 @@ import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.user.*;
 import jakarta.annotation.PostConstruct;
 import jakarta.security.auth.message.AuthException;
-import jakarta.transaction.Transactional;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseCookie;
@@ -19,6 +17,7 @@ import org.springframework.transaction.support.TransactionOperations;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 
 import static com.massivemarketmanager.backend.user.AccountStatus.*;
 
@@ -137,11 +136,22 @@ public class AuthService {
     }
   }
 
-  /** @param device the new {@link KnownDevices} cookie */
-  public record SignIn(AuthResponseDto tokens, ResponseCookie device) {
+  /**
+   * @param session the {@link SessionCookies}
+   * @param device  the new {@link KnownDevices} cookie
+   */
+  public record SignIn(AuthResponseDto tokens, List<ResponseCookie> session, ResponseCookie device) {
     @Override
     public String toString() {
       return "SignIn[<redacted>]";
+    }
+  }
+
+  /** @param session the {@link SessionCookies} */
+  public record Refresh(AuthResponseDto tokens, List<ResponseCookie> session) {
+    @Override
+    public String toString() {
+      return "Refresh[<redacted>]";
     }
   }
 
@@ -195,7 +205,10 @@ public class AuthService {
       upgradeHash(user, rawPassword);
     }
 
-    return new SignIn(issueTokens(user), knownDevices.cookie(user));
+    // Empty if the account has changed since the password was checked: a new password, blocked, or
+    // another sign-in has just upgraded the hash. Not a wrong password; the next try gets the exact answer.
+    var tokens = tokenService.startSession(user).orElseThrow(PasswordHashingBusyException::new);
+    return new SignIn(response(tokens), cookies(tokens, SecureTokens.generate()), knownDevices.cookie(user));
   }
 
   /**
@@ -217,46 +230,42 @@ public class AuthService {
   }
 
   /**
-   * Exchanges a refresh token for a fresh access token, rotating the refresh
-   * token in the process. Reachable without a valid access token by design —
-   * the whole point is that the access token has already expired.
+   * Exchanges a refresh token for a new access and refresh token of the same session, see
+   * {@link TokenService#refresh}. Reachable without a valid access token by design: the whole point is
+   * that the access token has already expired.
+   *
+   * @param csrfToken stays the same: another tab may be sending it at this moment
    */
-  @Transactional
-  public AuthResponseDto refresh(@NotBlank String refreshToken) throws AuthException {
-    var stored = tokenService.resolveRefreshToken(refreshToken)
-        .orElseThrow(() -> new AuthException("INVALID_REFRESH_TOKEN"));
-
-    var user = stored.getUser();
-
-    // A token issued before the account was blocked/deleted must stop working.
-    if (user.getAccountStatus() == BLOCKED)     throw new AuthException("ACCOUNT_BLOCKED");
-    if (user.getAccountStatus() == DELETED)     throw new AuthException("ACCOUNT_DELETED");
-    if (user.getAccountStatus() == PENDING)     throw new AuthException("ACCOUNT_NOT_VERIFIED");
-
-    return issueTokens(user);
+  public Refresh refresh(String refreshToken, long inactiveSeconds, String csrfToken) throws AuthException {
+    var tokens = tokenService.refresh(refreshToken, inactiveSeconds);
+    return new Refresh(response(tokens), cookies(tokens, csrfToken));
   }
 
   /**
-   * Revokes the user's refresh tokens. Deliberately silent when the token is
-   * unknown or already revoked, so signing out twice is not an error.
+   * Ends all sessions of the user, see {@link TokenService#signOut}. Deliberately silent when there is
+   * nothing to end, so signing out twice is not an error.
    */
-  @Transactional
   public void logout(String refreshToken) {
-    tokenService.resolveRefreshToken(refreshToken)
-        .ifPresent(rt -> tokenService.revokeAllRefreshTokens(rt.getUser().getId()));
+    tokenService.signOut(refreshToken);
   }
 
-  private AuthResponseDto issueTokens(User user) {
-    var access = tokenService.createAccessToken(user);   // -> { token(), expiresAt() }
-    var refresh = tokenService.rotateRefreshToken(user); // -> { token() }
-
+  private AuthResponseDto response(TokenService.Tokens tokens) {
     return new AuthResponseDto(
-        access.token(),
-        refresh.token(),
+        tokens.access().token(),
         "Bearer",
-        Math.max(0, Duration.between(Instant.now(), access.expiresAt()).getSeconds()),
-        userMapper.toSummaryDto(user)
+        secondsUntil(tokens.access().expiresAt()),
+        secondsUntil(tokens.sessionEndsAt()),
+        tokens.maxInactivity().toSeconds(),
+        userMapper.toSummaryDto(tokens.user())
     );
+  }
+
+  private List<ResponseCookie> cookies(TokenService.Tokens tokens, String csrfToken) {
+    return SessionCookies.of(tokens.refreshToken(), csrfToken, Duration.ofSeconds(secondsUntil(tokens.sessionEndsAt())));
+  }
+
+  private long secondsUntil(Instant end) {
+    return Math.max(0, Duration.between(clock.instant(), end).getSeconds());
   }
 
 }

@@ -11,21 +11,13 @@ public class CurrentUserService {
     private final UserRepository userRepository;
     private final UserMapper userMapper;
 
-    public User getCurrentUser() {
-        Object principal = SecurityContextHolder.getContext().getAuthentication().getPrincipal();
-
-        if (principal instanceof User) {
-            return (User) principal;
-        }
-
-        // Если principal не User (например, строка), загружаем из БД
-        String username = principal.toString();
-        return userRepository.findByEmail(username)
-                .orElseThrow(() -> new RuntimeException("User not found: " + username));
+    /** Only for endpoints that need a token: JwtTokenFilter sets this principal. */
+    public CurrentUser getCurrentUser() {
+        return (CurrentUser) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
     }
 
     public Long getCurrentUserId() {
-        return getCurrentUser().getId();
+        return getCurrentUser().id();
     }
 
     public boolean isCurrentUser(Long userId) {
@@ -33,7 +25,7 @@ public class CurrentUserService {
     }
 
     public UserResponseDto getCurrentUserDto() {
-        User user = getCurrentUser();
+        User user = userRepository.findById(getCurrentUserId()).orElseThrow();
         return userMapper.toResponseDto(user);
     }
 }

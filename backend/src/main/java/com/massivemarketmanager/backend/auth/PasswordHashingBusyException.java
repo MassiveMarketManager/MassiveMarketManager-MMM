@@ -1,9 +1,12 @@
 package com.massivemarketmanager.backend.auth;
 
-/** No free slot for hashing a password in time; answered 503, the same for every address. */
+/**
+ * The password cannot be checked now: no free slot for hashing in time, or the account changed while it
+ * was checked. Answered 503, the same for every address.
+ */
 public class PasswordHashingBusyException extends RuntimeException {
 
   PasswordHashingBusyException() {
-    super("too many passwords are being checked", null, false, false); // no stack trace: under load
+    super("the password cannot be checked now", null, false, false); // no stack trace: under load
   }
 }

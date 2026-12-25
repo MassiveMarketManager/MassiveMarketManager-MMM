@@ -31,8 +31,15 @@ public class LimitConfig implements WebMvcConfigurer {
           var limited = method.getMethodAnnotation(Limited.class);
           // Set for sign-in only. If the cookie is not for the address in the body, SignInGuard counts it.
           boolean paidByDevice = request.getAttribute(RequestLimitFilter.DEVICE) != null;
-          if (limited != null && !paidByDevice) {
-            limiter.take(ClientAddress.of(request), limited.value());
+          // Set for refreshing and signing out only.
+          boolean paidBySession = request.getAttribute(RequestLimitFilter.SESSION) != null;
+          if (limited != null && !paidByDevice && !paidBySession) {
+            String client = ClientAddress.of(request);
+            // The path was spelled in a way RequestLimitFilter did not recognise, and an account paid.
+            if (request.getAttribute(RequestLimitFilter.ACCOUNT) != null) {
+              limiter.take(client, Limit.ALL_REQUESTS);
+            }
+            limiter.take(client, limited.value());
           }
         }
         return true;

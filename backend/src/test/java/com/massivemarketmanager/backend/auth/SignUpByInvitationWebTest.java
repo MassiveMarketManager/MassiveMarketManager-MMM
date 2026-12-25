@@ -42,7 +42,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 /** Public sign-up without any setting (#244): closed, and the same answer whatever is sent. */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, KnownDevices.class, TimeConfig.class, Limiter.class})
+@Import({SecurityConfig.class, KnownDevices.class, AccessTokens.class, RefreshTokenSigner.class, TimeConfig.class,
+    Limiter.class})
 @TestPropertySource(properties = "security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==")
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
@@ -54,9 +55,9 @@ class SignUpByInvitationWebTest {
   @MockitoSpyBean Limiter limiter;
   @MockitoBean AuthService authService;
   @MockitoBean VerificationService verificationService;
-  @MockitoBean TokenService tokenService;
   @MockitoBean CurrentUserService currentUserService;
   @MockitoBean UserRepository users;
+  @MockitoBean TokenService tokenService;
 
   /** Everything a client could tell two answers apart by. */
   private String signUp(String path, String body) throws Exception {

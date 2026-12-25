@@ -3,8 +3,10 @@ package com.massivemarketmanager.backend.exception;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.auth.AuthController;
 import com.massivemarketmanager.backend.auth.AuthService;
+import com.massivemarketmanager.backend.auth.RefreshTokenSigner;
 import com.massivemarketmanager.backend.auth.TokenService;
 import com.massivemarketmanager.backend.auth.VerificationService;
 import com.massivemarketmanager.backend.config.SecurityConfig;
@@ -12,7 +14,6 @@ import com.massivemarketmanager.backend.config.TimeConfig;
 import com.massivemarketmanager.backend.limits.KnownDevices;
 import com.massivemarketmanager.backend.limits.Limiter;
 import com.massivemarketmanager.backend.user.CurrentUserService;
-import com.massivemarketmanager.backend.user.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,7 +35,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * verification the rejected value is the user's password. Uses the real application.properties.
  */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, GlobalExceptionHandler.class, Limiter.class, KnownDevices.class, TimeConfig.class})
+@Import({SecurityConfig.class, GlobalExceptionHandler.class, Limiter.class, KnownDevices.class, AccessTokens.class,
+    RefreshTokenSigner.class, TimeConfig.class})
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
 @TestPropertySource(
@@ -50,7 +52,6 @@ class NoSecretsInLogsTest {
   @MockitoBean VerificationService verificationService;
   @MockitoBean CurrentUserService currentUserService;
   @MockitoBean TokenService tokenService;
-  @MockitoBean UserRepository userRepository;
 
   private int send(String path, String json) throws Exception {
     return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(json))

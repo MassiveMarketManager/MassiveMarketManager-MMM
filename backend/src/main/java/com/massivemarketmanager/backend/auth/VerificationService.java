@@ -79,7 +79,7 @@ public class VerificationService {
 
   private final EmailVerificationTokenRepository repo;
   private final UserRepository users;
-  private final RefreshTokenRepository refreshTokens;
+  private final TokenService sessions;
   private final PasswordBlocklist blocklist;
   private final PwnedPasswords pwnedPasswords;
   private final PasswordEncoder passwordEncoder;
@@ -162,7 +162,7 @@ public class VerificationService {
    *       busy server must not use up one of the lookups.</li>
    *   <li>A transaction locks the user row and checks everything again, so two submissions or two
    *       links cannot both succeed. It sets the password, activates the account, voids the other
-   *       links, revokes any refresh tokens and queues the "account activated" mail.</li>
+   *       links, ends any sessions and queues the "account activated" mail.</li>
    * </ol>
    *
    * @return the account that is active now
@@ -228,7 +228,7 @@ public class VerificationService {
       fresh.setUsedAt(now);
       repo.voidOtherTokens(user, TokenPurpose.SIGN_UP, tokenId, now);
       repo.voidOtherTokens(user, TokenPurpose.INVITATION, tokenId, now);
-      refreshTokens.revokeAllByUserId(userId); // none should exist; cheap insurance
+      sessions.endAllSessions(userId); // none should exist; cheap insurance
       mails.accountActivated(user.getEmail());
       return null;
     });

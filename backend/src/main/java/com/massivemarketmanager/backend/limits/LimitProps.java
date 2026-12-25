@@ -9,6 +9,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * e.g. {@code app.limits.sign-in.burst} together with {@code .refill} and {@code .per}.
  *
  * @param allRequests  generous: the backend also serves the pages, and an office shares one address
+ * @param accountRequests requests with a valid access token, per account over all its tokens and addresses
+ * @param refresh      refreshes and sign-outs per client, unless the next two have paid
+ * @param sessionRefresh refreshes and sign-outs with a genuine cookie, per session
+ * @param accountRefresh the same for all sessions of an account together; apart from accountRequests, so a
+ *                     stolen access token cannot keep the owner from refreshing or signing out
  * @param failedSignIn wrong passwords per client over all addresses; the strongest protection of the
  *                     expensive password hashing
  * @param refund       successful sign-ins that give their attempt back, per account; without this
@@ -21,15 +26,19 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param forgetAfter  time without attempts after which the count starts again
  */
 @ConfigurationProperties(prefix = "app.limits")
-public record LimitProps(Rate allRequests, Rate signIn, Rate verify, Rate signUp, Rate refresh, Rate failedSignIn,
-    Rate refund, Rate knownDevice, Rate allSignUps, Integer freeAttempts, List<Duration> pauses, Duration forgetAfter) {
+public record LimitProps(Rate allRequests, Rate accountRequests, Rate signIn, Rate verify, Rate signUp, Rate refresh,
+    Rate sessionRefresh, Rate accountRefresh, Rate failedSignIn, Rate refund, Rate knownDevice, Rate allSignUps,
+    Integer freeAttempts, List<Duration> pauses, Duration forgetAfter) {
 
   public LimitProps {
     allRequests = or(allRequests, new Rate(300, 1200, Duration.ofMinutes(1)));
+    accountRequests = or(accountRequests, new Rate(300, 1200, Duration.ofMinutes(1)));
     signIn = or(signIn, new Rate(20, 5, Duration.ofMinutes(1)));
     verify = or(verify, new Rate(10, 5, Duration.ofMinutes(1)));
     signUp = or(signUp, new Rate(5, 5, Duration.ofDays(1)));
     refresh = or(refresh, new Rate(60, 60, Duration.ofMinutes(1)));
+    sessionRefresh = or(sessionRefresh, new Rate(20, 20, Duration.ofMinutes(1)));
+    accountRefresh = or(accountRefresh, new Rate(120, 120, Duration.ofMinutes(1)));
     failedSignIn = or(failedSignIn, new Rate(20, 10, Duration.ofHours(1)));
     refund = or(refund, new Rate(5, 5, Duration.ofHours(1)));
     knownDevice = or(knownDevice, new Rate(10, 5, Duration.ofMinutes(1)));
@@ -46,7 +55,7 @@ public record LimitProps(Rate allRequests, Rate signIn, Rate verify, Rate signUp
   }
 
   public static LimitProps defaults() {
-    return new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null);
+    return new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
   }
 
   private static <T> T or(T value, T fallback) {
