@@ -24,12 +24,14 @@ class LimitPropsTest {
     assertThat(Binder.get(environment).bindOrCreate("app.limits", LimitProps.class)).isEqualTo(LimitProps.defaults());
     assertThat(LimitProps.defaults().allSignUps()).isEqualTo(new Rate(20, 20, Duration.ofDays(1)));
     assertThat(LimitProps.defaults().accountRequests()).isEqualTo(new Rate(300, 1200, Duration.ofMinutes(1)));
+    assertThat(LimitProps.defaults().sessionRefresh()).isEqualTo(new Rate(20, 20, Duration.ofMinutes(1)));
+    assertThat(LimitProps.defaults().accountRefresh()).isEqualTo(new Rate(120, 120, Duration.ofMinutes(1)));
   }
 
   @Test
   void valuesThatMakeNoSenseStopTheStart() {
     assertThatThrownBy(() -> new Rate(0, 1, Duration.ofMinutes(1))).isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new LimitProps(null, null, null, null, null, null, null, null, null, null, 5,
+    assertThatThrownBy(() -> new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null, 5,
         List.of(Duration.ofHours(72)), null)).isInstanceOf(IllegalArgumentException.class);
   }
 }

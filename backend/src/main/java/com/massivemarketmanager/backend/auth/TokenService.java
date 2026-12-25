@@ -4,6 +4,7 @@ import com.massivemarketmanager.backend.user.CurrentUser;
 import com.massivemarketmanager.backend.user.User;
 import jakarta.security.auth.message.AuthException;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -17,7 +18,11 @@ public interface TokenService {
     }
   }
 
-  record Tokens(AccessToken access, String refreshToken, User user) {
+  /**
+   * @param sessionEndsAt when the session ends, whatever happens
+   * @param maxInactivity after which it ends earlier
+   */
+  record Tokens(AccessToken access, String refreshToken, Instant sessionEndsAt, Duration maxInactivity, User user) {
     /** Never prints the tokens. */
     @Override
     public String toString() {

@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.auth.AuthController;
 import com.massivemarketmanager.backend.auth.AuthService;
+import com.massivemarketmanager.backend.auth.RefreshTokenSigner;
 import com.massivemarketmanager.backend.auth.TokenService;
 import com.massivemarketmanager.backend.auth.VerificationService;
 import com.massivemarketmanager.backend.config.SecurityConfig;
@@ -35,7 +36,7 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 @WebMvcTest(controllers = AuthController.class)
 @Import({SecurityConfig.class, GlobalExceptionHandler.class, Limiter.class, KnownDevices.class, AccessTokens.class,
-    TimeConfig.class})
+    RefreshTokenSigner.class, TimeConfig.class})
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
 @TestPropertySource(

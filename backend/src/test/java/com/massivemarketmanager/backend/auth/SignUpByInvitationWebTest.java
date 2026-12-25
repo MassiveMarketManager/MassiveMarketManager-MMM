@@ -42,7 +42,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 /** Public sign-up without any setting (#244): closed, and the same answer whatever is sent. */
 @WebMvcTest(controllers = AuthController.class)
-@Import({SecurityConfig.class, KnownDevices.class, AccessTokens.class, TimeConfig.class, Limiter.class})
+@Import({SecurityConfig.class, KnownDevices.class, AccessTokens.class, RefreshTokenSigner.class, TimeConfig.class,
+    Limiter.class})
 @TestPropertySource(properties = "security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==")
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})

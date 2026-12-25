@@ -19,7 +19,10 @@ import org.springframework.stereotype.Component;
 
 /**
  * Issues and checks access tokens. Knows no repository on purpose: RequestLimitFilter checks the token
- * of every request before any limit is counted, so a check must never reach the database.
+ * before it counts the request, to know which limit pays (at the auth endpoints except /api/auth/me an
+ * access token plays no part). So a check costs little: it reads at most {@link #MAX_LENGTH}
+ * characters and computes at most one HMAC. Only the database knows whether the session is live;
+ * JwtTokenFilter asks it, once the request was counted.
  */
 @Component
 public class AccessTokens {

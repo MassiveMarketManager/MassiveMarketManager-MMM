@@ -22,6 +22,7 @@ import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -308,7 +309,8 @@ class SignUpTransactionTest extends PostgresTestDatabase {
     transactions.executeWithoutResult(s -> users.findById(id).orElseThrow().setPasswordHash(weak));
 
     when(tokenService.startSession(any())).thenReturn(Optional.of(
-        new TokenService.Tokens(new TokenService.AccessToken("a", Instant.now()), "r", null)));
+        new TokenService.Tokens(new TokenService.AccessToken("a", Instant.now()), "r", Instant.now(),
+            Duration.ofHours(1), null)));
 
     authService.signIn(new SignInRequestDto(email, password), "203.0.113.7", null);
 
