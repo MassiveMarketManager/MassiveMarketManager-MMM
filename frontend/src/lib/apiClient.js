@@ -1,24 +1,3 @@
-// In production the frontend is served by the backend (same origin),
-// so API_BASE_URL should be empty. For local dev, override via .env.local
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ""
-
-export const TOKEN_STORAGE_KEY = "mmm_access_token"
-export const REFRESH_STORAGE_KEY = "mmm_refresh_token"
-
-export function getAccessToken() {
-  return localStorage.getItem(TOKEN_STORAGE_KEY)
-}
-
-export function setAuthTokens({ accessToken, refreshToken }) {
-  if (accessToken) localStorage.setItem(TOKEN_STORAGE_KEY, accessToken)
-  if (refreshToken) localStorage.setItem(REFRESH_STORAGE_KEY, refreshToken)
-}
-
-export function clearAuthTokens() {
-  localStorage.removeItem(TOKEN_STORAGE_KEY)
-  localStorage.removeItem(REFRESH_STORAGE_KEY)
-}
-
 /**
  * Texts for the error codes the backend sends as {"error": "<CODE>"}. The backend never sends
  * messages, stack traces or validation details (spring.web.error.include-message=never), so
@@ -80,62 +59,71 @@ export class ApiError extends Error {
 }
 
 /**
- * Core request function. Automatically:
- * - prefixes paths with VITE_API_BASE_URL
+ * The address the browser would really use, if it belongs to our API. Tokens and passwords go through
+ * request(), so anything else is refused. Resolved before the comparison, because "//host/", "/\host/",
+ * "/api/../", tabs and other spellings only show their real target then.
+ */
+function apiUrl(path, baseUrl, pageUrl) {
+  const api = new URL(`${baseUrl}/api/`, pageUrl)
+  const url = new URL(`${baseUrl}${path}`, pageUrl)
+  if (url.origin !== api.origin || !url.pathname.startsWith(api.pathname)) {
+    throw new TypeError("Refused: this address does not belong to our API")
+  }
+  return url.href
+}
+
+/**
+ * Creates the core request function. It automatically:
+ * - refuses addresses outside our API
+ * - prefixes paths with baseUrl
  * - serializes body to JSON
- * - attaches Authorization: Bearer if a token is stored (unless auth: false)
+ * - attaches Authorization: Bearer if a token is given
  * - parses JSON response (or returns null for 204)
  * - throws ApiError on non-2xx
  */
-export async function request(path, { method = "GET", body, auth = true, headers = {} } = {}) {
-  const url = path.startsWith("http") ? path : `${API_BASE_URL}${path}`
+export function createRequest({ fetch, pageUrl, baseUrl = "" }) {
+  return async function request(path, { method = "GET", body, token, headers = {}, keepalive = false, signal } = {}) {
+    const url = apiUrl(path, baseUrl, pageUrl)
 
-  const finalHeaders = {
-    Accept: "application/json",
-    ...headers,
-  }
+    const finalHeaders = {
+      Accept: "application/json",
+      ...headers,
+    }
 
-  if (body !== undefined) {
-    finalHeaders["Content-Type"] = "application/json"
-  }
+    if (body !== undefined) {
+      finalHeaders["Content-Type"] = "application/json"
+    }
 
-  if (auth) {
-    const token = getAccessToken()
     if (token) {
       finalHeaders["Authorization"] = `Bearer ${token}`
     }
+
+    let res
+    try {
+      res = await fetch(url, {
+        method,
+        headers: finalHeaders,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        keepalive,
+        signal,
+        redirect: "error", // the API never redirects, and nobody else may name the next address
+      })
+    } catch {
+      throw new ApiError(0, null) // network error: no response at all
+    }
+
+    if (res.status === 202 || res.status === 204) return null
+
+    const contentType = res.headers.get("content-type") || ""
+    const isJson = contentType.includes("application/json")
+    const payload = isJson ? await res.json().catch(() => null) : await res.text()
+
+    if (!res.ok) {
+      // Whole seconds from our backend; a proxy may send a date instead, which is not worth parsing.
+      const retryAfter = res.headers.get("retry-after") ?? ""
+      throw new ApiError(res.status, payload, /^\d{1,6}$/.test(retryAfter) ? Number(retryAfter) : null)
+    }
+
+    return payload
   }
-
-  let res
-  try {
-    res = await fetch(url, {
-      method,
-      headers: finalHeaders,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    })
-  } catch {
-    throw new ApiError(0, null) // network error: no response at all
-  }
-
-  if (res.status === 202 || res.status === 204) return null
-
-  const contentType = res.headers.get("content-type") || ""
-  const isJson = contentType.includes("application/json")
-  const payload = isJson ? await res.json().catch(() => null) : await res.text()
-
-  if (!res.ok) {
-    // Whole seconds from our backend; a proxy may send a date instead, which is not worth parsing.
-    const retryAfter = res.headers.get("retry-after") ?? ""
-    throw new ApiError(res.status, payload, /^\d{1,6}$/.test(retryAfter) ? Number(retryAfter) : null)
-  }
-
-  return payload
-}
-
-export const apiClient = {
-  get: (path, opts) => request(path, { ...opts, method: "GET" }),
-  post: (path, body, opts) => request(path, { ...opts, method: "POST", body }),
-  put: (path, body, opts) => request(path, { ...opts, method: "PUT", body }),
-  patch: (path, body, opts) => request(path, { ...opts, method: "PATCH", body }),
-  delete: (path, opts) => request(path, { ...opts, method: "DELETE" }),
 }
