@@ -112,7 +112,7 @@ public class TokenServiceImpl implements TokenService {
         .expiresAt(end)
         .build());
     return new Tokens(accessTokens.create(userId, session.getId(), end), refreshToken, session.getExpiresAt(),
-        maxInactivity, session.getUser());
+        maxInactivity, session.getUser(), session.getId());
   }
 
   /** Why a token was not exchanged; ends all sessions of the user if it was used a second time. */
@@ -147,8 +147,8 @@ public class TokenServiceImpl implements TokenService {
   }
 
   @Override
-  public void signOut(String refreshToken) {
-    endAllSessionsOfTokenUser(SecureTokens.sha256Hex(refreshToken), clock.instant());
+  public Optional<Long> signOut(String refreshToken) {
+    return endAllSessionsOfTokenUser(SecureTokens.sha256Hex(refreshToken), clock.instant());
   }
 
   @Override

@@ -4,6 +4,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.RemovalCause;
 import com.massivemarketmanager.backend.auth.ThrottledWarning;
+import com.massivemarketmanager.backend.security.SecurityLog.Reason;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
@@ -107,7 +108,8 @@ public class SignInGuard {
   }
 
   /**
-   * Counts an attempt or throws {@link TooManyAttemptsException}. Needs no database.
+   * Counts an attempt or throws {@link TooManyAttemptsException}; a {@link SignInRefusedException} if wrong
+   * passwords are the cause and not an ordinary limit. Needs no database.
    *
    * @param paidByClient false if a device cookie has paid for the request, but turned out not to be for
    *     this account: then it counts for the client now. Otherwise the cookie of an attacker's own
@@ -125,13 +127,13 @@ public class SignInGuard {
       // Costs nothing here, so it must not cost the others behind this address anything either: a
       // forgotten script would otherwise use up the sign-ins of a whole office.
       limiter.giveBack(client, Limit.SIGN_IN);
-      throw new TooManyAttemptsException(pause);
+      throw new SignInRefusedException(pause, Reason.SIGN_IN_PAUSED);
     }
     if (!unknownClient) {
       Duration wait = limiter.tryTake(client, Limit.FAILED_SIGN_IN);
       if (!wait.isZero()) {
         undoPair(pair);
-        throw new TooManyAttemptsException(wait);
+        throw new SignInRefusedException(wait, Reason.WRONG_PASSWORD_LIMIT);
       }
     }
     return new Attempt() {
