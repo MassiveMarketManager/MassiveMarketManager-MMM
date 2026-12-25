@@ -1,16 +1,24 @@
 import { motion } from "framer-motion"
 import { Badge } from "@/components/ui/badge"
-import { Icon } from "@iconify/react"
+import docker from "@/assets/tech/docker.svg"
+import optimism from "@/assets/tech/optimism.svg"
+import python from "@/assets/tech/python.svg"
+import react from "@/assets/tech/react.svg"
+import solidity from "@/assets/tech/solidity.svg"
+import springBoot from "@/assets/tech/spring-boot.svg"
+import timescale from "@/assets/tech/timescale.svg"
+import vault from "@/assets/tech/vault.svg"
 
+// From Simple Icons (black) and gilbarbara/logos (in color), both CC0.
 const technologies = [
-  { icon: "simple-icons:springboot", name: "Spring Boot 4" },
-  { icon: "logos:python",            name: "Python ML" },
-  { icon: "simple-icons:timescale",  name: "TimescaleDB" },
-  { icon: "logos:docker-icon",       name: "Docker" },
-  { icon: "logos:react",             name: "React" },
-  { icon: "simple-icons:solidity",   name: "Solidity" },
-  { icon: "simple-icons:optimism",   name: "L2 Networks"},
-  { icon: "simple-icons:vault", name: "HashiCorp Vault" }
+  { icon: springBoot, name: "Spring Boot 4", black: true },
+  { icon: python, name: "Python ML" },
+  { icon: timescale, name: "TimescaleDB", black: true },
+  { icon: docker, name: "Docker" },
+  { icon: react, name: "React" },
+  { icon: solidity, name: "Solidity", black: true },
+  { icon: optimism, name: "L2 Networks", black: true },
+  { icon: vault, name: "HashiCorp Vault", black: true },
 ]
 
 export function TechStack() {
@@ -42,9 +50,7 @@ export function TechStack() {
               className="group flex flex-col items-center text-center"
             >
               <div className="w-20 h-20 rounded-xl border bg-background flex items-center justify-center mb-3 group-hover:shadow-lg group-hover:scale-110 transition-all duration-300">
-                {tech.icon && (
-                  <Icon icon={tech.icon} width="40" height="40" />
-                )}
+                <img src={tech.icon} alt="" width="40" height="40" className={tech.black ? "dark:invert" : undefined} />
               </div>
               <span className="text-sm font-medium leading-tight">{tech.name}</span>
             </motion.div>
