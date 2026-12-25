@@ -1,9 +1,8 @@
 package com.massivemarketmanager.backend.security;
 
 import com.massivemarketmanager.backend.auth.AccessTokens;
-import com.massivemarketmanager.backend.user.AccountStatus;
-import com.massivemarketmanager.backend.user.User;
-import com.massivemarketmanager.backend.user.UserRepository;
+import com.massivemarketmanager.backend.auth.TokenService;
+import com.massivemarketmanager.backend.user.CurrentUser;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,7 +24,7 @@ import java.util.List;
 public class JwtTokenFilter extends OncePerRequestFilter {
 
     private final AccessTokens accessTokens;
-    private final UserRepository userRepository;
+    private final TokenService tokenService;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -33,18 +32,18 @@ public class JwtTokenFilter extends OncePerRequestFilter {
                                     @NonNull FilterChain filterChain) throws ServletException, IOException {
 
         // Validated and read in one step: a token that expires in between cannot cause an error.
-        User user = accessTokens.userIdOf(request)
-                .flatMap(userRepository::findById)
+        // Only live sessions of active accounts: after a sign-out, or when the account is blocked or
+        // deleted, a token must stop working at once, not when it expires.
+        CurrentUser user = accessTokens.subjectOf(request)
+                .flatMap(tokenService::findSignedIn)
                 .orElse(null);
 
-        // Only active accounts: a token issued before the account was blocked or deleted must stop
-        // working at once, not when it expires.
-        if (user == null || user.getAccountStatus() != AccountStatus.ACTIVE) {
+        if (user == null) {
             filterChain.doFilter(request, response);
             return;
         }
 
-        var authority = new SimpleGrantedAuthority("ROLE_" + user.getRole().name());
+        var authority = new SimpleGrantedAuthority("ROLE_" + user.role().name());
         var auth = new UsernamePasswordAuthenticationToken(user, null, List.of(authority));
         auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
 

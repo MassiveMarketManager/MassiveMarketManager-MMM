@@ -108,4 +108,20 @@ class SecurityEventRightsPostgresTest {
   void otherTablesCanBeChangedByTheApplication() {
     assertThatCode(() -> asApplication("delete from auth_mail_outbox")).doesNotThrowAnyException();
   }
+
+  /** #103: V8 grants nothing itself, the default privileges have to cover the new table. */
+  @Test
+  void theApplicationCanWorkWithSessions() {
+    assertThatCode(() -> asApplication("""
+        insert into users (account_status, created_at, email, user_role, updated_at, version)
+          values ('ACTIVE', now(), 'sessions@example.com', 'USER', now(), 0);
+        insert into sessions (user_id, created_at, expires_at, last_activity_at)
+          select id, now(), now() + interval '4 hours', now() from users where email = 'sessions@example.com';
+        insert into refresh_token (session_id, token_hash, created_at, expires_at)
+          select id, 'h', now(), now() + interval '1 hour' from sessions;
+        select id from users for no key update;
+        select * from sessions;
+        update sessions set ended_at = now();
+        delete from sessions;""")).doesNotThrowAnyException();
+  }
 }

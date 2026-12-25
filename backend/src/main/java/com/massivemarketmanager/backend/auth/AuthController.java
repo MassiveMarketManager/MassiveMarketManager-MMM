@@ -124,7 +124,7 @@ public class AuthController {
   @PostMapping("/refresh")
   @Limited(Limit.REFRESH)
   public ResponseEntity<AuthResponseDto> refresh(@Valid @RequestBody RefreshRequestDto request) throws AuthException {
-    AuthResponseDto body = authService.refresh(request.refreshToken());
+    AuthResponseDto body = authService.refresh(request.refreshToken(), 0); // the page does not report inactivity yet
     return ResponseEntity.ok()
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
         .body(body);

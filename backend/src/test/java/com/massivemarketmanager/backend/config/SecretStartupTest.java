@@ -32,7 +32,7 @@ class SecretStartupTest {
   // PropertyPlaceholderAutoConfiguration: as in the application, an unknown placeholder is an error.
   @Configuration(proxyBeanMethods = false)
   @ImportAutoConfiguration(PropertyPlaceholderAutoConfiguration.class)
-  @Import(AccessTokens.class)
+  @Import({AccessTokens.class, TimeConfig.class})
   static class JwtOnly {
   }
 

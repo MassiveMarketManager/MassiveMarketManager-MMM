@@ -24,10 +24,13 @@ public class GlobalExceptionHandler {
 
   @ExceptionHandler(AuthException.class)
   public ResponseEntity<Map<String, String>> handleAuth(AuthException ex) {
-    // Wrong e-mail or password is "not authenticated"; the other codes are client errors.
-    HttpStatus status = "INVALID_CREDENTIALS".equals(ex.getMessage())
-        ? HttpStatus.UNAUTHORIZED
-        : HttpStatus.BAD_REQUEST;
+    HttpStatus status = switch (ex.getMessage()) {
+      // "Not authenticated": wrong e-mail or password, or no session that could be continued.
+      case "INVALID_CREDENTIALS", "INVALID_REFRESH_TOKEN" -> HttpStatus.UNAUTHORIZED;
+      // The session goes on, with the tokens of the earlier answer.
+      case "REFRESH_TOKEN_ALREADY_EXCHANGED" -> HttpStatus.CONFLICT;
+      default -> HttpStatus.BAD_REQUEST;
+    };
     return ResponseEntity
         .status(status)
         .body(Map.of("error", ex.getMessage()));
@@ -62,7 +65,7 @@ public class GlobalExceptionHandler {
         .body(Map.of("error", "SIGN_UP_BY_INVITATION"));
   }
 
-  /** Same answer for every address and password: it depends only on the load. */
+  /** Same answer for every address: it depends on the load, or the right password was given (AuthService.signIn). */
   @ExceptionHandler(PasswordHashingBusyException.class)
   public ResponseEntity<Map<String, String>> handleBusy() {
     return ResponseEntity

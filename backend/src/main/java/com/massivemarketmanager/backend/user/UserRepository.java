@@ -40,6 +40,25 @@ public interface UserRepository extends JpaRepository<User, Long> {
     boolean existsByEmail(String email);
 
     /**
+     * Before all sessions of a user are ended. Locks the row until the transaction ends, against
+     * {@link #lockForSignIn} and other changes of the account. Not FOR UPDATE: that would also wait
+     * for every row that is being added with a foreign key to this user.
+     */
+    @Query(value = "select u.id from users u where u.id = :id for no key update", nativeQuery = true)
+    Optional<Long> lockById(@Param("id") Long id);
+
+    /**
+     * Before a session is started: the same lock, but only if the account is active and its password
+     * hash still the one that was checked. After waiting for another transaction, PostgreSQL compares
+     * with what that one has committed.
+     */
+    @Query(value = """
+        select u.id from users u
+        where u.id = :id and u.password_hash = :checkedHash and u.account_status = 'ACTIVE'
+        for no key update""", nativeQuery = true)
+    Optional<Long> lockForSignIn(@Param("id") Long id, @Param("checkedHash") String checkedHash);
+
+    /**
      * Clean-up, step 1: the next account after {@code afterId} that was never confirmed, was created
      * before {@code before} (users.created_at has no time zone, see UserEntityListener) and has no
      * sign-up link left. Locks the row until the transaction ends; a row in use (sign-up,

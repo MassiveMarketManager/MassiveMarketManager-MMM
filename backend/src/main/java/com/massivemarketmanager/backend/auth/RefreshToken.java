@@ -1,9 +1,10 @@
 package com.massivemarketmanager.backend.auth;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.massivemarketmanager.backend.user.User;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.OnDelete;
+import org.hibernate.annotations.OnDeleteAction;
 
 import java.time.Instant;
 
@@ -14,8 +15,8 @@ import java.time.Instant;
 @Builder
 @Entity
 @Table(name = "refresh_token", indexes = {
-    @Index(name = "ix_refresh_user", columnList = "user_id"),
-    @Index(name = "ix_refresh_token_hash", columnList = "token_hash")
+    @Index(name = "ix_refresh_token_session", columnList = "session_id"),
+    @Index(name = "ux_refresh_token_hash", columnList = "token_hash", unique = true)
 })
 public class RefreshToken {
   @Id
@@ -23,8 +24,9 @@ public class RefreshToken {
   private Long id;
 
   @ManyToOne(fetch = FetchType.LAZY)
-  @JoinColumn(name = "user_id", nullable = false)
-  private User user;
+  @JoinColumn(name = "session_id", nullable = false)
+  @OnDelete(action = OnDeleteAction.CASCADE)
+  private Session session;
 
   @JsonIgnore
   @Column(nullable = false, length = 200)
@@ -36,6 +38,6 @@ public class RefreshToken {
   @Column(nullable = false)
   private Instant createdAt;
 
-  @Column(nullable = false)
-  private boolean revoked;
+  /** Set once, by {@link RefreshTokenRepository#exchange}. The row stays, so a second use is noticed. */
+  private Instant exchangedAt;
 }

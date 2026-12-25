@@ -11,9 +11,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.auth.AuthController;
 import com.massivemarketmanager.backend.auth.AuthService;
+import com.massivemarketmanager.backend.auth.TokenService;
 import com.massivemarketmanager.backend.auth.VerificationService;
 import com.massivemarketmanager.backend.user.CurrentUserService;
-import com.massivemarketmanager.backend.user.UserRepository;
 import jakarta.servlet.RequestDispatcher;
 import java.util.Map;
 import org.junit.jupiter.api.Nested;
@@ -60,7 +60,7 @@ class ProductionWebSettingsTest {
   @MockitoBean AuthService authService;
   @MockitoBean VerificationService verificationService;
   @MockitoBean CurrentUserService currentUserService;
-  @MockitoBean UserRepository userRepository;
+  @MockitoBean TokenService tokenService;
 
   @Test
   void apiDocsAndSwaggerUiAreNotServed() throws Exception {
