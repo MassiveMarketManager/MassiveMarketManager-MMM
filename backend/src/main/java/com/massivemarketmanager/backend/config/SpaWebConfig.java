@@ -17,11 +17,13 @@ public class SpaWebConfig implements WebMvcConfigurer {
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
 
+        // Neither handler keeps its lookups: unknown paths all end at the same page, and browsers keep the assets
+
         // 1) Long-cached asset (it is recommended to place the build in /static/assets)
         registry.addResourceHandler("/assets/**")
                 .addResourceLocations("classpath:/static/assets/")
                 .setCacheControl(CacheControl.maxAge(Duration.ofDays(365)).cachePublic())
-                .resourceChain(true)
+                .resourceChain(false)
                 .addResolver(new EncodedResourceResolver())
                 .addResolver(new PathResourceResolver());
 
@@ -29,7 +31,7 @@ public class SpaWebConfig implements WebMvcConfigurer {
         registry.addResourceHandler("/**")
                 .addResourceLocations("classpath:/static/")
                 .setCacheControl(CacheControl.noCache())
-                .resourceChain(true)
+                .resourceChain(false)
                 .addResolver(new EncodedResourceResolver())
                 .addResolver(new PathResourceResolver() {
                     @Override
