@@ -79,7 +79,7 @@ public class GlobalExceptionHandler {
    * body, and nothing logged. Spring's default resolver logs each resolved exception's message at
    * WARN, and these messages quote the rejected value (for a sign-in or verification request: the
    * user's password; for a malformed body: a piece of it; for a parameter: its value). The other
-   * request errors keep Spring's default handling and logging, which contains no request values,
+   * request errors keep Spring's default answers, without that warning ({@link JsonErrorConfig}),
    * and server errors stay visible.
    */
   @ExceptionHandler({BindException.class, HttpMessageNotReadableException.class,
