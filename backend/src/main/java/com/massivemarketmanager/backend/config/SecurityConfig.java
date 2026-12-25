@@ -25,6 +25,22 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 @RequiredArgsConstructor
 public class SecurityConfig {
 
+  /**
+   * What a page may load and where it may connect: only our own origin, and scripts only from files. A
+   * second line of defence if somebody gets their own HTML into a page. Styles may be inline, because the
+   * charts and the toasts write them; "data:" is for small icons that the build puts into the code.
+   */
+  static final String CONTENT_SECURITY_POLICY = String.join("; ",
+      "default-src 'none'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data:",
+      "font-src 'self'",
+      "connect-src 'self'",
+      "form-action 'self'",
+      "base-uri 'none'",
+      "frame-ancestors 'none'");
+
   private final JwtTokenFilter jwtTokenFilter;
 
   @Bean
@@ -45,8 +61,10 @@ public class SecurityConfig {
                         !HttpMethod.OPTIONS.matches(request.getMethod()) && sessionEndpoints.matches(request))
         )
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-        // No Referer to other sites: pages such as the sign-up confirmation handle secret tokens.
-        .headers(h -> h.referrerPolicy(rp -> rp.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER)))
+        .headers(h -> h
+                // No Referer to other sites: pages such as the sign-up confirmation handle secret tokens.
+                .referrerPolicy(rp -> rp.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
+                .contentSecurityPolicy(csp -> csp.policyDirectives(CONTENT_SECURITY_POLICY)))
         // A request without a valid token gets 401 (not 403), so a client can tell "sign in or
         // refresh" from "not allowed".
         .exceptionHandling(eh -> eh.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
