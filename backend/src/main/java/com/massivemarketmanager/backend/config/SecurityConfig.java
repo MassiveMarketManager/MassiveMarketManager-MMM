@@ -3,14 +3,27 @@ package com.massivemarketmanager.backend.config;
 import com.massivemarketmanager.backend.auth.CsrfCookie;
 import com.massivemarketmanager.backend.auth.SessionCookies;
 import com.massivemarketmanager.backend.security.JwtTokenFilter;
+import com.massivemarketmanager.backend.security.SecurityLog;
+import com.massivemarketmanager.backend.security.SecurityLog.Event;
+import com.massivemarketmanager.backend.security.SecurityLog.Reason;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.access.AccessDeniedHandlerImpl;
+import org.springframework.security.web.csrf.CsrfException;
+import org.springframework.security.web.csrf.MissingCsrfTokenException;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
@@ -22,6 +35,7 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
  * take the account over.
  */
 @Configuration
+@Import(SecurityLog.class)
 @RequiredArgsConstructor
 public class SecurityConfig {
 
@@ -42,6 +56,8 @@ public class SecurityConfig {
       "frame-ancestors 'none'");
 
   private final JwtTokenFilter jwtTokenFilter;
+  private final SecurityLog securityLog;
+  private final AccessDeniedHandler defaultAnswer = new AccessDeniedHandlerImpl();
 
   @Bean
   public SecurityFilterChain securityFilterChain(HttpSecurity http) {
@@ -67,7 +83,8 @@ public class SecurityConfig {
                 .contentSecurityPolicy(csp -> csp.policyDirectives(CONTENT_SECURITY_POLICY)))
         // A request without a valid token gets 401 (not 403), so a client can tell "sign in or
         // refresh" from "not allowed".
-        .exceptionHandling(eh -> eh.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+        .exceptionHandling(eh -> eh.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
+                .accessDeniedHandler(this::accessDenied))
         .authorizeHttpRequests(auth -> auth
                 // The current user needs a token; listed before the public /api/auth/** endpoints.
                 .requestMatchers("/api/auth/me").authenticated()
@@ -86,5 +103,16 @@ public class SecurityConfig {
         .addFilterBefore(jwtTokenFilter, UsernamePasswordAuthenticationFilter.class);
 
     return http.build();
+  }
+
+  /** Answers as Spring Security does by default; only a refusal because of the CSRF token is logged. */
+  private void accessDenied(HttpServletRequest request, HttpServletResponse response, AccessDeniedException e)
+      throws IOException, ServletException {
+    if (e instanceof CsrfException) {
+      // Missing: no usable cookie. Invalid: the header is not the one of the cookie.
+      securityLog.count(Event.CSRF_REFUSED, e instanceof MissingCsrfTokenException ? Reason.MISSING : Reason.INVALID,
+          request);
+    }
+    defaultAnswer.handle(request, response, e);
   }
 }

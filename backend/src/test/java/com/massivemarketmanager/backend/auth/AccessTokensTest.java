@@ -108,6 +108,29 @@ class AccessTokensTest {
         .signWith(key, Jwts.SIG.HS256).compact())).as("no audience").isEmpty();
   }
 
+  private static AccessTokens.Checked check(AccessTokens tokens, String token) {
+    var request = new MockHttpServletRequest();
+    request.addHeader("Authorization", "Bearer " + token);
+    return tokens.check(request);
+  }
+
+  /** Expired means that it was ours: for the log of security events, a forged one must not look harmless. */
+  @Test
+  void onlyAGenuineTokenIsCalledExpired() {
+    String secret = randomBase64Url(48);
+    var tokens = withSecret(secret);
+    Date past = Date.from(Instant.now().minusSeconds(1));
+
+    assertThat(check(tokens, base(keyOf(secret)).compact())).isEqualTo(SUBJECT);
+    assertThat(check(tokens, base(keyOf(secret)).expiration(past).compact())).isEqualTo(AccessTokens.Refused.EXPIRED);
+    assertThat(check(tokens, base(keyOf(randomBase64Url(48))).expiration(past).compact()))
+        .isEqualTo(AccessTokens.Refused.INVALID);
+    assertThat(check(tokens, Jwts.builder().subject("7").claim("sid", "70").issuer("mmm").audience().add("mmm-api").and()
+        .expiration(past).compact())).as("unsigned").isEqualTo(AccessTokens.Refused.INVALID);
+    assertThat(check(tokens, "a".repeat(AccessTokens.MAX_LENGTH + 1))).isEqualTo(AccessTokens.Refused.INVALID);
+    assertThat(tokens.check(new MockHttpServletRequest())).isEqualTo(AccessTokens.Refused.NONE_SENT);
+  }
+
   /** E.g. one from before there were sessions: nothing could end it. */
   @Test
   void aTokenWithoutASessionIsRefused() {

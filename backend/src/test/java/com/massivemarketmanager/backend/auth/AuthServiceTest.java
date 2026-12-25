@@ -331,7 +331,7 @@ class AuthServiceTest {
   private void issuesTokens() {
     when(tokenService.startSession(any())).thenAnswer(inv -> Optional.of(
         new TokenService.Tokens(new TokenService.AccessToken("a", NOW), "r", NOW, java.time.Duration.ofHours(1),
-            inv.getArgument(0))));
+            inv.getArgument(0), 10)));
   }
 
   /** A new password, a blocked account or a lost race for the upgrade: try again, but it was no wrong password. */

@@ -26,12 +26,12 @@ class NoSecretsInToStringTest {
         new VerifyCheckRequest(SECRET).toString(),
         TOKENS.toString(),
         new AuthService.SignIn(TOKENS, SessionCookies.of(SECRET, SECRET, Duration.ofHours(1)),
-            ResponseCookie.from("device", SECRET).build()).toString(),
+            ResponseCookie.from("device", SECRET).build(), 1, 2).toString(),
         new AuthService.Refresh(TOKENS, SessionCookies.of(SECRET, SECRET, Duration.ofHours(1))).toString(),
         new RefreshTokenSigner.Genuine(1, 2, SECRET).toString(),
         new TokenService.AccessToken(SECRET, Instant.now()).toString(),
         new TokenService.Tokens(new TokenService.AccessToken(SECRET, Instant.now()), SECRET, Instant.now(),
-            Duration.ofHours(1), User.builder().email(EMAIL).build()).toString(),
+            Duration.ofHours(1), User.builder().email(EMAIL).build(), 1).toString(),
         new UserRequestDto(EMAIL, SECRET).toString(),
         new AuthMailWorker.Claimed(1L, AuthMail.Kind.SIGN_UP_LINK, EMAIL, 2L, UUID.randomUUID()).toString()))
         .doesNotContain(EMAIL, SECRET);
