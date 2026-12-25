@@ -9,7 +9,7 @@ import { Eye, EyeOff, Loader2Icon, PartyPopper, XCircle, KeyRound, WifiOff } fro
 import { Button } from '@/components/ui/button'
 
 import { toast } from "sonner"
-import { apiClient } from "@/lib/apiClient"
+import { apiClient } from "@/lib/browserSession"
 import { forgetVerificationToken, onVerificationToken, verificationToken } from "@/lib/verificationLink"
 
 /** Answers that mean this link will never work; anything else (network, 429, 5xx) may pass. */
