@@ -6,13 +6,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.auth.AuthController;
 import com.massivemarketmanager.backend.auth.AuthService;
+import com.massivemarketmanager.backend.auth.TokenService;
 import com.massivemarketmanager.backend.auth.VerificationService;
 import com.massivemarketmanager.backend.config.SecurityConfig;
 import com.massivemarketmanager.backend.config.TimeConfig;
 import com.massivemarketmanager.backend.limits.KnownDevices;
 import com.massivemarketmanager.backend.limits.Limiter;
 import com.massivemarketmanager.backend.user.CurrentUserService;
-import com.massivemarketmanager.backend.user.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -50,7 +50,7 @@ class NoSecretsInLogsTest {
   @MockitoBean AuthService authService;
   @MockitoBean VerificationService verificationService;
   @MockitoBean CurrentUserService currentUserService;
-  @MockitoBean UserRepository userRepository;
+  @MockitoBean TokenService tokenService;
 
   private int send(String path, String json) throws Exception {
     return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(json))

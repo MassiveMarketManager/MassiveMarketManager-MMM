@@ -24,6 +24,7 @@ import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -68,7 +69,6 @@ class SignUpTransactionTest extends PostgresTestDatabase {
   @MockitoBean MailService mail;
   @MockitoBean PwnedPasswords pwned; // no network in tests
   @MockitoBean TokenService tokenService;
-  @MockitoBean RefreshTokenRepository refreshTokens;
 
   private static String address(String prefix) {
     return prefix + "-" + System.nanoTime() + "@example.com";
@@ -307,8 +307,8 @@ class SignUpTransactionTest extends PostgresTestDatabase {
     String weak = new Argon2PasswordEncoder(16, 32, 1, 8192, 1).encode(password);
     transactions.executeWithoutResult(s -> users.findById(id).orElseThrow().setPasswordHash(weak));
 
-    when(tokenService.createAccessToken(any())).thenReturn(new TokenService.AccessToken("a", Instant.now()));
-    when(tokenService.rotateRefreshToken(any())).thenReturn(new TokenService.RefreshTokenView("r", Instant.now()));
+    when(tokenService.startSession(any())).thenReturn(Optional.of(
+        new TokenService.Tokens(new TokenService.AccessToken("a", Instant.now()), "r", null)));
 
     authService.signIn(new SignInRequestDto(email, password), "203.0.113.7", null);
 

@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -137,8 +138,8 @@ class InvitationPostgresTest extends PostgresTestDatabase {
   @Test
   void anInvitedPersonConfirmsChoosesAPasswordAndSignsIn() throws Exception {
     String email = address("invited");
-    when(tokenService.createAccessToken(any())).thenReturn(new TokenService.AccessToken("a", Instant.now()));
-    when(tokenService.rotateRefreshToken(any())).thenReturn(new TokenService.RefreshTokenView("r", Instant.now()));
+    when(tokenService.startSession(any())).thenReturn(Optional.of(
+        new TokenService.Tokens(new TokenService.AccessToken("a", Instant.now()), "r", null)));
 
     assertThat(invitations.invite(email)).isEqualTo(Outcome.INVITED);
     assertThat(user(email).getAccountStatus()).isEqualTo(AccountStatus.PENDING);

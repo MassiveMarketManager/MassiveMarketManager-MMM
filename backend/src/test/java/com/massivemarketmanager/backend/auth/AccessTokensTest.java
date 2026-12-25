@@ -4,12 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.massivemarketmanager.backend.auth.AccessTokens.Subject;
 import com.massivemarketmanager.backend.config.InvalidSecretException;
-import com.massivemarketmanager.backend.user.User;
+import com.massivemarketmanager.backend.limits.MutableClock;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
@@ -27,8 +30,15 @@ import org.springframework.mock.web.MockHttpServletRequest;
 
 class AccessTokensTest {
 
+  /** What {@link #base} holds. */
+  private static final Subject SUBJECT = new Subject(7, 70);
+
   private static AccessTokens withSecret(String secret) {
-    return new AccessTokens(secret, "mmm", 900);
+    return new AccessTokens(secret, "mmm", 900, Clock.systemUTC());
+  }
+
+  private static TokenService.AccessToken create(AccessTokens tokens, long userId) {
+    return tokens.create(userId, 420, Instant.now().plusSeconds(3600));
   }
 
   private static String randomBase64Url(int bytes) {
@@ -60,15 +70,14 @@ class AccessTokensTest {
   @Test
   void tokensSignedWithAValidSecretVerify() {
     var tokens = withSecret(randomBase64Url(48));
-    User user = User.builder().id(42L).email("alice@example.com").passwordHash("hash").build();
 
-    String token = tokens.create(user).token();
+    String token = create(tokens, 42).token();
 
-    assertThat(tokens.userId(token)).contains(42L);
+    assertThat(tokens.subject(token)).contains(new Subject(42, 420));
 
     // The payload is readable by anyone holding the token: no e-mail address, no role.
     String payload = new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]), StandardCharsets.UTF_8);
-    assertThat(payload).doesNotContain("alice@example.com", "\"email\"", "\"role\"");
+    assertThat(payload).doesNotContain("@", "\"email\"", "\"role\"");
   }
 
   @Test
@@ -78,7 +87,7 @@ class AccessTokensTest {
     SecretKey key = keyOf(secret);
     Date inAMinute = Date.from(Instant.now().plusSeconds(60));
 
-    assertThat(tokens.userId(base(key).compact())).contains(7L);
+    assertThat(tokens.subject(base(key).compact())).contains(SUBJECT);
 
     var rejected = Map.of(
         "HS384", base(key).signWith(key, Jwts.SIG.HS384).compact(),
@@ -88,13 +97,26 @@ class AccessTokensTest {
         "other audience", base(key).audience().single("another-service").compact(),
         "no expiry", base(key).expiration(null).compact(),
         "expired", base(key).expiration(Date.from(Instant.now().minusSeconds(1))).compact(),
-        "unsigned", Jwts.builder().subject("7").issuer("mmm").audience().add("mmm-api").and()
+        "unsigned", Jwts.builder().subject("7").claim("sid", "70").issuer("mmm").audience().add("mmm-api").and()
             .expiration(inAMinute).compact(),
         "non-numeric subject", base(key).subject("admin").compact(),
         "garbage", "not.a.jwt");
-    rejected.forEach((label, token) -> assertThat(tokens.userId(token)).as(label).isEmpty());
-    assertThat(tokens.userId(Jwts.builder().subject("7").issuer("mmm").expiration(inAMinute)
+    rejected.forEach((label, token) -> assertThat(tokens.subject(token)).as(label).isEmpty());
+    assertThat(tokens.subject(Jwts.builder().subject("7").claim("sid", "70").issuer("mmm").expiration(inAMinute)
         .signWith(key, Jwts.SIG.HS256).compact())).as("no audience").isEmpty();
+  }
+
+  /** E.g. one from before there were sessions: nothing could end it. */
+  @Test
+  void aTokenWithoutASessionIsRefused() {
+    String secret = randomBase64Url(48);
+    var tokens = withSecret(secret);
+    SecretKey key = keyOf(secret);
+
+    assertThat(tokens.subject(base(key).compact())).as("control").contains(SUBJECT);
+    assertThat(tokens.subject(base(key).claim("sid", null).compact())).as("none").isEmpty();
+    assertThat(tokens.subject(base(key).claim("sid", "").compact())).as("empty").isEmpty();
+    assertThat(tokens.subject(base(key).claim("sid", "x").compact())).as("not a number").isEmpty();
   }
 
   /** We issue no compressed tokens, so none is unpacked: a small one could grow to a very large one. */
@@ -104,9 +126,9 @@ class AccessTokensTest {
     var tokens = withSecret(secret);
     SecretKey key = keyOf(secret);
 
-    assertThat(tokens.userId(base(key).compact())).as("not compressed").contains(7L);
-    assertThat(tokens.userId(base(key).compressWith(Jwts.ZIP.DEF).compact())).as("DEF").isEmpty();
-    assertThat(tokens.userId(base(key).compressWith(Jwts.ZIP.GZIP).compact())).as("GZIP").isEmpty();
+    assertThat(tokens.subject(base(key).compact())).as("not compressed").contains(SUBJECT);
+    assertThat(tokens.subject(base(key).compressWith(Jwts.ZIP.DEF).compact())).as("DEF").isEmpty();
+    assertThat(tokens.subject(base(key).compressWith(Jwts.ZIP.GZIP).compact())).as("GZIP").isEmpty();
   }
 
   /** Both tokens are genuine, so only the length can make the difference. */
@@ -118,17 +140,18 @@ class AccessTokensTest {
     String tooLong = base(keyOf(secret)).claim("x", "a".repeat(800)).compact();
 
     assertThat(longest.length()).isBetween(900, AccessTokens.MAX_LENGTH);
-    assertThat(tokens.userId(longest)).contains(7L);
+    assertThat(tokens.subject(longest)).contains(SUBJECT);
     assertThat(tooLong.length()).isGreaterThan(AccessTokens.MAX_LENGTH);
-    assertThat(tokens.userId(tooLong)).isEmpty();
+    assertThat(tokens.subject(tooLong)).isEmpty();
   }
 
   /** Our own tokens stay far below the limit, also with the largest possible id. */
   @Test
   void ourTokensAreMuchShorterThanTheLimit() {
-    var user = User.builder().id(Long.MAX_VALUE).build();
+    String token = withSecret(randomBase64Url(48))
+        .create(Long.MAX_VALUE, Long.MAX_VALUE, Instant.now().plusSeconds(3600)).token();
 
-    assertThat(withSecret(randomBase64Url(48)).create(user).token().length()).isLessThan(AccessTokens.MAX_LENGTH / 2);
+    assertThat(token.length()).isLessThan(AccessTokens.MAX_LENGTH / 2);
   }
 
   /** Checked before every limit: an exception here would be an unlimited error 500 with a log entry. */
@@ -139,9 +162,9 @@ class AccessTokensTest {
   void nonsenseIsRefusedWithoutAnException(String token) {
     var tokens = withSecret(randomBase64Url(48));
 
-    assertThat(tokens.userId(token)).isEmpty();
+    assertThat(tokens.subject(token)).isEmpty();
     String nested = Base64.getUrlEncoder().withoutPadding().encodeToString("[".repeat(700).getBytes(StandardCharsets.UTF_8));
-    assertThat(tokens.userId(nested + "." + token)).isEmpty();
+    assertThat(tokens.subject(nested + "." + token)).isEmpty();
   }
 
   /** Valid JSON, but not what the parser expects there. It reads the header before it knows the signature. */
@@ -153,7 +176,7 @@ class AccessTokensTest {
   void strangeHeadersAreRefusedWithoutAnException(String header) {
     String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(header.getBytes(StandardCharsets.UTF_8));
 
-    assertThat(withSecret(randomBase64Url(48)).userId(encoded + ".e30.e30")).isEmpty();
+    assertThat(withSecret(randomBase64Url(48)).subject(encoded + ".e30.e30")).isEmpty();
   }
 
   /** Headers nobody thought of. The seed is fixed, so a failure can be repeated. */
@@ -172,7 +195,7 @@ class AccessTokensTest {
           .collect(Collectors.joining());
       String header = "{\"alg\":\"HS256\"" + fields + "}";
       String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(header.getBytes(StandardCharsets.UTF_8));
-      assertThatCode(() -> assertThat(tokens.userId(encoded + ".e30.e30")).isEmpty()).as(header)
+      assertThatCode(() -> assertThat(tokens.subject(encoded + ".e30.e30")).isEmpty()).as(header)
           .doesNotThrowAnyException();
     }
   }
@@ -185,12 +208,12 @@ class AccessTokensTest {
     String characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
     var random = new Random(103);
 
-    assertThat(tokens.userId(genuine)).contains(7L);
+    assertThat(tokens.subject(genuine)).contains(SUBJECT);
     for (int i = 0; i < 10_000; i++) {
       var changed = new StringBuilder(genuine);
       changed.setCharAt(random.nextInt(genuine.length()), characters.charAt(random.nextInt(characters.length())));
       // The last character of the signature has two unused bits, so another one can mean the same bytes.
-      if (tokens.userId(changed.toString()).isPresent()) {
+      if (tokens.subject(changed.toString()).isPresent()) {
         assertThat(decoded(changed.toString())).as(changed.toString()).isEqualTo(decoded(genuine));
       }
     }
@@ -206,10 +229,10 @@ class AccessTokensTest {
   @Test
   void aTokenIsValidForTheConfiguredTime() {
     String secret = randomBase64Url(48);
-    var tokens = new AccessTokens(secret, "mmm", 600);
+    var tokens = new AccessTokens(secret, "mmm", 600, Clock.systemUTC());
     Instant before = Instant.now();
 
-    var token = tokens.create(User.builder().id(42L).build());
+    var token = create(tokens, 42);
 
     Instant after = Instant.now();
     assertThat(token.expiresAt()).isBetween(before.plusSeconds(600), after.plusSeconds(600));
@@ -218,10 +241,26 @@ class AccessTokensTest {
     assertThat(signed).isEqualTo(token.expiresAt().truncatedTo(ChronoUnit.SECONDS)); // a JWT has whole seconds
   }
 
+  /** Issued and checked with the clock of the application, or nothing about the end of a session could be tested. */
+  @Test
+  void aTokenEndsWithItsSessionAtTheLatest() {
+    var clock = new MutableClock();
+    var tokens = new AccessTokens(randomBase64Url(48), "mmm", 900, clock);
+    Instant sessionEnd = clock.instant().plusSeconds(300);
+
+    var token = tokens.create(42, 420, sessionEnd);
+
+    assertThat(token.expiresAt()).isEqualTo(sessionEnd);
+    clock.advance(Duration.ofSeconds(299));
+    assertThat(tokens.subject(token.token())).isPresent();
+    clock.advance(Duration.ofSeconds(2));
+    assertThat(tokens.subject(token.token())).isEmpty();
+  }
+
   @Test
   void onlyABearerHeaderIsRead() {
     var tokens = withSecret(randomBase64Url(48));
-    String token = tokens.create(User.builder().id(42L).build()).token();
+    String token = create(tokens, 42).token();
 
     assertThat(tokens.userIdOf(withHeaders("Bearer " + token))).contains(42L);
     assertThat(tokens.userIdOf(withHeaders())).isEmpty();
@@ -242,16 +281,15 @@ class AccessTokensTest {
 
   /** A valid access token for {@code key}; tests change one property at a time. */
   private static io.jsonwebtoken.JwtBuilder base(SecretKey key) {
-    return Jwts.builder().subject("7").issuer("mmm").audience().add("mmm-api").and()
+    return Jwts.builder().subject("7").claim("sid", "70").issuer("mmm").audience().add("mmm-api").and()
         .expiration(Date.from(Instant.now().plusSeconds(60)))
         .signWith(key, Jwts.SIG.HS256);
   }
 
   @Test
   void tokensSignedWithAnotherSecretAreRejected() {
-    User user = User.builder().id(1L).email("bob@example.com").passwordHash("hash").build();
-    String token = withSecret(randomBase64Url(48)).create(user).token();
+    String token = create(withSecret(randomBase64Url(48)), 1).token();
 
-    assertThat(withSecret(randomBase64Url(48)).userId(token)).isEmpty();
+    assertThat(withSecret(randomBase64Url(48)).subject(token)).isEmpty();
   }
 }

@@ -2,7 +2,9 @@ package com.massivemarketmanager.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserRequestDto;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +23,9 @@ class NoSecretsInToStringTest {
         new VerifyCheckRequest(SECRET).toString(),
         new RefreshRequestDto(SECRET).toString(),
         new AuthResponseDto(SECRET, SECRET, "Bearer", 900, null).toString(),
+        new TokenService.AccessToken(SECRET, Instant.now()).toString(),
+        new TokenService.Tokens(new TokenService.AccessToken(SECRET, Instant.now()), SECRET,
+            User.builder().email(EMAIL).build()).toString(),
         new UserRequestDto(EMAIL, SECRET).toString(),
         new AuthMailWorker.Claimed(1L, AuthMail.Kind.SIGN_UP_LINK, EMAIL, 2L, UUID.randomUUID()).toString()))
         .doesNotContain(EMAIL, SECRET);
