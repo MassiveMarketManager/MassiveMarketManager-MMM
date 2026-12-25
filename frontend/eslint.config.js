@@ -4,6 +4,27 @@ import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
+// Every script on the page can read what is stored there, so no token may ever get into it.
+const storageMessage = 'Tokens stay in memory. Only src/lib/browserSession.js may use the browser\'s storage.'
+const storageNames = ['localStorage', 'sessionStorage', 'indexedDB', 'cookieStore']
+
+// Through window, globalThis, self, or taken out of them: { localStorage } = window.
+// The name can be written plainly, in quotes or as a template string.
+const access = (names, message) => {
+  const name = `/^(${names.join('|')})$/`
+  return [
+    `MemberExpression[property.name=${name}]`,
+    `MemberExpression[property.value=${name}]`,
+    `MemberExpression > TemplateLiteral.property > TemplateElement[value.raw=${name}]`,
+    `ObjectPattern > Property[key.name=${name}]`,
+    `ObjectPattern > Property[key.value=${name}]`,
+    `ObjectPattern > Property > TemplateLiteral.key > TemplateElement[value.raw=${name}]`,
+  ].map((selector) => ({ selector, message }))
+}
+
+const storageAccess = access(storageNames, storageMessage)
+const cookieAccess = access(['cookie'], 'Only src/lib/browserSession.js may read cookies.')
+
 export default defineConfig([
   globalIgnores(['dist']),
   {
@@ -38,5 +59,23 @@ export default defineConfig([
         ],
       }],
     },
+  },
+  {
+    files: ['src/**/*.{js,jsx}'],
+    ignores: ['src/lib/browserSession.js', 'src/components/theme-provider.jsx'],
+    rules: {
+      'no-restricted-globals': ['error', ...storageNames.map((name) => ({ name, message: storageMessage }))],
+      'no-restricted-syntax': ['error', ...storageAccess, ...cookieAccess],
+    },
+  },
+  {
+    // Remembers in a cookie whether it is open.
+    files: ['src/components/ui/sidebar.jsx'],
+    rules: { 'no-restricted-syntax': ['error', ...storageAccess] },
+  },
+  {
+    files: ['test/**/*.{js,jsx}'],
+    languageOptions: { globals: globals.node },
+    rules: { 'react-refresh/only-export-components': 'off' }, // never loaded by the dev server
   },
 ])

@@ -15,6 +15,8 @@ Currently, two official plugins are available:
 
 Requests to `/api/...` go through the Vite proxy to the backend, so the page and the API have the same origin, as in production. Leave `VITE_API_BASE_URL` empty.
 
+`npm test` runs the tests of the session handling in Node; they need neither a browser nor the backend.
+
 ## Expanding the ESLint configuration
 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.

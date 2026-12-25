@@ -13,13 +13,30 @@ import { useState } from "react"
 import { Loader2Icon, Eye, EyeOff, XCircle } from "lucide-react"
 import { toast } from "sonner"
 import { Toaster } from "@/components/ui/sonner"
-import { useNavigate, useLocation } from "react-router-dom"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import SessionPending from "@/components/auth/SessionPending"
+import { Navigate, useLocation } from "react-router-dom"
 import { useAuth } from "@/context/AuthContext"
 
+const SIGN_OUT_NOTICES = {
+  signOutPending: {
+    title: "Signing out is not confirmed yet",
+    text: "You are signed out on this page. Waiting for the server to confirm it...",
+  },
+  signOutOpen: {
+    title: "The server could not be reached",
+    text: "You are signed out on this page, but the server does not know it yet. Signing out will be finished when you open this page again. Until then other devices may still be signed in.",
+  },
+  otherDevices: {
+    title: "Signing out was not confirmed",
+    text: "The server could not confirm your last sign-out. Other devices may still be signed in.",
+  },
+}
+
 export default function SigninForm() {
-  const navigate = useNavigate()
   const location = useLocation()
-  const { login } = useAuth()
+  const { login, loading: checking, sessionError, isAuthenticated, signOutNotice } = useAuth()
+  const notice = SIGN_OUT_NOTICES[signOutNotice]
 
   // Filled in after confirming the address (router state, never the URL).
   const [email, setEmail] = useState(location.state?.email || "")
@@ -33,10 +50,6 @@ export default function SigninForm() {
 
     try {
       await login(email.trim(), password)
-
-      // Redirect to the page the user was trying to reach, or /dashboard
-      const redirectTo = location.state?.from?.pathname || "/dashboard"
-      navigate(redirectTo, { replace: true })
     } catch (err) {
       toast.error("Login failed", {
         // A malformed address or a too short password is rejected by validation (400); to the
@@ -52,10 +65,23 @@ export default function SigninForm() {
 
   const isValid = email && password
 
+  // Not the form yet: the server may still know the session.
+  if (checking || sessionError) return <SessionPending />
+
+  if (isAuthenticated) {
+    // Redirect to the page the user was trying to reach, or /dashboard
+    return <Navigate to={location.state?.from?.pathname || "/dashboard"} replace />
+  }
 
   return (
     <div className={cn("flex flex-col gap-6")}>
       <Toaster />
+      {notice && (
+        <Alert>
+          <AlertTitle>{notice.title}</AlertTitle>
+          <AlertDescription>{notice.text}</AlertDescription>
+        </Alert>
+      )}
       <Card>
         <CardHeader className="text-center">
           <CardTitle className="text-xl">Welcome back, dude! </CardTitle>
