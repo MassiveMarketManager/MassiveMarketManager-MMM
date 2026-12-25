@@ -13,12 +13,14 @@ import jakarta.security.auth.message.AuthException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,6 +35,7 @@ public class AuthController {
   private final CurrentUserService currentUserService;
   private final Limiter limiter;
   private final KnownDevices knownDevices;
+  private final RefreshTokenSigner refreshTokenSigner;
 
   /**
    * Shortest time a sign-up takes to answer (application.properties). A new address costs a few
@@ -118,23 +121,50 @@ public class AuthController {
     return ResponseEntity.ok()
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
         .header(HttpHeaders.SET_COOKIE, result.device().toString())
+        .header(HttpHeaders.SET_COOKIE, headers(result.session()))
         .body(result.tokens());
   }
 
-  @PostMapping("/refresh")
+  /**
+   * The two endpoints below are authenticated by the refresh cookie alone; an access token means
+   * nothing here. They need the CSRF header (SecurityConfig). A refusal leaves the cookies as they are:
+   * after a 409 the browser already has the new ones, or is about to get them.
+   *
+   * @param cookie null if the cookie is missing, sent twice or not genuine, or if the path is spelled in
+   *               another way: refused without asking the database
+   */
+  @PostMapping("/session/refresh")
   @Limited(Limit.REFRESH)
-  public ResponseEntity<AuthResponseDto> refresh(@Valid @RequestBody RefreshRequestDto request) throws AuthException {
-    AuthResponseDto body = authService.refresh(request.refreshToken(), 0); // the page does not report inactivity yet
+  public ResponseEntity<AuthResponseDto> refresh(@Valid @RequestBody SessionRefreshRequest request,
+      @RequestAttribute(name = RequestLimitFilter.REFRESH_TOKEN, required = false) RefreshTokenSigner.Genuine cookie,
+      @CookieValue(SessionCookies.CSRF) String csrfToken) throws AuthException {
+    if (cookie == null) {
+      throw new AuthException("INVALID_REFRESH_TOKEN");
+    }
+    var result = authService.refresh(cookie.token(), request.inactiveSeconds(), csrfToken);
     return ResponseEntity.ok()
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
-        .body(body);
+        .header(HttpHeaders.SET_COOKIE, headers(result.session()))
+        .body(result.tokens());
   }
 
-  @PostMapping("/logout")
+  /**
+   * 204 also without a genuine cookie: signing out twice is not an error. But 204 must not hide that the
+   * session of a genuine cookie lives on, so unlike refreshing this reads the cookies itself: it works
+   * however the path is spelled, and with several cookies for every genuine one.
+   */
+  @PostMapping("/session/logout")
   @Limited(Limit.REFRESH)
-  public ResponseEntity<Void> logout(@Valid @RequestBody RefreshRequestDto request) {
-    authService.logout(request.refreshToken());
-    return ResponseEntity.noContent().build();
+  public ResponseEntity<Void> logout(HttpServletRequest http) {
+    refreshTokenSigner.readAll(http).forEach(cookie -> authService.logout(cookie.token()));
+    return ResponseEntity.noContent()
+        .header(HttpHeaders.CACHE_CONTROL, "no-store")
+        .header(HttpHeaders.SET_COOKIE, headers(SessionCookies.cleared()))
+        .build();
+  }
+
+  private static String[] headers(List<ResponseCookie> cookies) {
+    return cookies.stream().map(ResponseCookie::toString).toArray(String[]::new);
   }
 
   @GetMapping("/me")

@@ -79,8 +79,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@Import({TokenServiceImpl.class, AccessTokens.class, AuthService.class, VerificationService.class,
-    PasswordBlocklist.class, UserMapperImpl.class, PasswordConfig.class, LimitConfig.class, Limiter.class,
+@Import({TokenServiceImpl.class, AccessTokens.class, RefreshTokenSigner.class, AuthService.class,
+    VerificationService.class, PasswordBlocklist.class, UserMapperImpl.class, PasswordConfig.class, LimitConfig.class, Limiter.class,
     SignInGuard.class, KnownDevices.class, PublicSignUp.class})
 @TestPropertySource(locations = "file:src/main/resources/application.properties",
     properties = "security.jwt.secret=" + SessionsPostgresTest.SECRET)
@@ -380,7 +380,8 @@ class SessionsPostgresTest extends PostgresTestDatabase {
 
   @Test
   void anHourWithoutActivityEndsASession() {
-    var tokens = signIn(account());
+    var user = account();
+    var tokens = signIn(user);
     var session = subject(tokens);
 
     clock.advance(INACTIVITY.minusSeconds(1));
@@ -389,6 +390,7 @@ class SessionsPostgresTest extends PostgresTestDatabase {
 
     assertThat(isLive(session)).isFalse();
     assertThat(outcome(tokens)).isEqualTo(REFUSED);
+    assertThat(alarms.of(user)).isZero(); // the browser still sends the cookie: nothing was stolen
   }
 
   /** The page reports 50 minutes without activity: 10 are left, for both tokens. */

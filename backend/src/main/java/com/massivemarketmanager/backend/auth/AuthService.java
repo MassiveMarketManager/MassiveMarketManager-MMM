@@ -17,6 +17,7 @@ import org.springframework.transaction.support.TransactionOperations;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 
 import static com.massivemarketmanager.backend.user.AccountStatus.*;
 
@@ -135,11 +136,22 @@ public class AuthService {
     }
   }
 
-  /** @param device the new {@link KnownDevices} cookie */
-  public record SignIn(AuthResponseDto tokens, ResponseCookie device) {
+  /**
+   * @param session the {@link SessionCookies}
+   * @param device  the new {@link KnownDevices} cookie
+   */
+  public record SignIn(AuthResponseDto tokens, List<ResponseCookie> session, ResponseCookie device) {
     @Override
     public String toString() {
       return "SignIn[<redacted>]";
+    }
+  }
+
+  /** @param session the {@link SessionCookies} */
+  public record Refresh(AuthResponseDto tokens, List<ResponseCookie> session) {
+    @Override
+    public String toString() {
+      return "Refresh[<redacted>]";
     }
   }
 
@@ -196,7 +208,7 @@ public class AuthService {
     // Empty if the account has changed since the password was checked: a new password, blocked, or
     // another sign-in has just upgraded the hash. Not a wrong password; the next try gets the exact answer.
     var tokens = tokenService.startSession(user).orElseThrow(PasswordHashingBusyException::new);
-    return new SignIn(response(tokens), knownDevices.cookie(user));
+    return new SignIn(response(tokens), cookies(tokens, SecureTokens.generate()), knownDevices.cookie(user));
   }
 
   /**
@@ -221,9 +233,12 @@ public class AuthService {
    * Exchanges a refresh token for a new access and refresh token of the same session, see
    * {@link TokenService#refresh}. Reachable without a valid access token by design: the whole point is
    * that the access token has already expired.
+   *
+   * @param csrfToken stays the same: another tab may be sending it at this moment
    */
-  public AuthResponseDto refresh(String refreshToken, long inactiveSeconds) throws AuthException {
-    return response(tokenService.refresh(refreshToken, inactiveSeconds));
+  public Refresh refresh(String refreshToken, long inactiveSeconds, String csrfToken) throws AuthException {
+    var tokens = tokenService.refresh(refreshToken, inactiveSeconds);
+    return new Refresh(response(tokens), cookies(tokens, csrfToken));
   }
 
   /**
@@ -237,11 +252,20 @@ public class AuthService {
   private AuthResponseDto response(TokenService.Tokens tokens) {
     return new AuthResponseDto(
         tokens.access().token(),
-        tokens.refreshToken(),
         "Bearer",
-        Math.max(0, Duration.between(clock.instant(), tokens.access().expiresAt()).getSeconds()),
+        secondsUntil(tokens.access().expiresAt()),
+        secondsUntil(tokens.sessionEndsAt()),
+        tokens.maxInactivity().toSeconds(),
         userMapper.toSummaryDto(tokens.user())
     );
+  }
+
+  private List<ResponseCookie> cookies(TokenService.Tokens tokens, String csrfToken) {
+    return SessionCookies.of(tokens.refreshToken(), csrfToken, Duration.ofSeconds(secondsUntil(tokens.sessionEndsAt())));
+  }
+
+  private long secondsUntil(Instant end) {
+    return Math.max(0, Duration.between(clock.instant(), end).getSeconds());
   }
 
 }

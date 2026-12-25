@@ -1,12 +1,15 @@
 package com.massivemarketmanager.backend.limits;
 
 import com.massivemarketmanager.backend.auth.AccessTokens;
+import com.massivemarketmanager.backend.auth.RefreshTokenSigner;
+import com.massivemarketmanager.backend.auth.SessionCookies;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 import org.springframework.core.Ordered;
@@ -30,6 +33,12 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * instead, as long as that has something left. So nobody behind the same address can use up the
  * sign-ins of a device the owner has used before. The e-mail address is not known yet here: if it turns
  * out to be another account's, {@link SignInGuard} counts the request for the client after all.
+ *
+ * <p>Refreshing or signing out with a genuine refresh cookie counts for the session and its account
+ * instead, as long as both have something left. So nobody behind the same address can end the work of
+ * somebody who is signed in. Genuine includes tokens that are no longer valid, which only the database
+ * knows. If somebody uses up the limits with an old one, the client pays: the owner is stopped only when
+ * the owner's address has nothing left either.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -45,13 +54,26 @@ public class RequestLimitFilter extends OncePerRequestFilter {
   /** Set if the limit of an account has paid for this request, not the one of the client. */
   static final String ACCOUNT = "com.massivemarketmanager.backend.limits.account";
 
+  /**
+   * The {@link RefreshTokenSigner.Genuine} refresh token of the request, whoever pays; only at the paths
+   * below, and only if there is exactly one cookie. Refreshing reads it from here, not from the cookie.
+   * Signing out reads all cookies itself (AuthController).
+   */
+  public static final String REFRESH_TOKEN = "com.massivemarketmanager.backend.limits.refreshToken";
+
+  /** Set if the limits of a session and its account have paid for this request. */
+  static final String SESSION = "com.massivemarketmanager.backend.limits.session";
+
   private static final String AUTH_PATHS = "/api/auth/";
   private static final String CURRENT_USER_PATH = AUTH_PATHS + "me";
   private static final String SIGN_IN_PATH = AUTH_PATHS + "sign-in";
+  private static final Set<String> SESSION_PATHS =
+      Set.of(SessionCookies.PATH + "/refresh", SessionCookies.PATH + "/logout");
 
   private final Limiter limiter;
   private final KnownDevices knownDevices;
   private final AccessTokens accessTokens;
+  private final RefreshTokenSigner refreshTokens;
 
   @Override
   protected void doFilterInternal(@NonNull HttpServletRequest request, @NonNull HttpServletResponse response,
@@ -62,6 +84,15 @@ public class RequestLimitFilter extends OncePerRequestFilter {
       request.setAttribute(DEVICE, device);
       chain.doFilter(request, response);
       return;
+    }
+    var refreshToken = SESSION_PATHS.contains(request.getRequestURI()) ? refreshTokens.read(request).orElse(null) : null;
+    if (refreshToken != null) {
+      request.setAttribute(REFRESH_TOKEN, refreshToken);
+      if (limiter.tryTakeSession(refreshToken.sessionId(), refreshToken.userId()).isZero()) {
+        request.setAttribute(SESSION, true);
+        chain.doFilter(request, response);
+        return;
+      }
     }
     Long account = countsForTheClient(request.getRequestURI()) ? null : accessTokens.userIdOf(request).orElse(null);
     Duration wait;

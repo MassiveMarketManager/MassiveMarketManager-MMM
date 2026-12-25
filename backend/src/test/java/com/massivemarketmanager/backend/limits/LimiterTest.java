@@ -102,6 +102,38 @@ class LimiterTest {
     assertThat(output.getAll()).contains("(accounts;"); // counters are lost: nobody may overlook that
   }
 
+  /** All of one account, so only the sessions can be too many. */
+  @Test
+  @ExtendWith(OutputCaptureExtension.class)
+  void theNumberOfRememberedSessionsIsBoundedToo(CapturedOutput output) throws Exception {
+    for (long id = 0; id < Limiter.MAX_ENTRIES * 2L; id++) {
+      limiter.tryTakeSession(id, 1);
+    }
+    Thread.sleep(300);
+    assertThat(limiter.rememberedSessions()).isLessThanOrEqualTo(Limiter.MAX_ENTRIES + 100L);
+    assertThat(output.getAll()).contains("(sessions;");
+  }
+
+  private int allowedOfSession(long sessionId, int tries) {
+    int n = 0;
+    for (int i = 0; i < tries; i++) {
+      n += limiter.tryTakeSession(sessionId, 1).isZero() ? 1 : 0;
+    }
+    return n;
+  }
+
+  /** What the account refuses must not use up the session: it would be stopped for longer than the account. */
+  @Test
+  void aSessionPaysNothingWhenItsAccountHasNothingLeft() {
+    for (long session = 1; session <= 6; session++) {
+      assertThat(allowedOfSession(session, 100)).isEqualTo(20);
+    }
+    assertThat(allowedOfSession(7, 100)).isZero();
+
+    clock.advance(Duration.ofSeconds(10)); // 20 of 120 a minute
+    assertThat(allowedOfSession(7, 100)).isEqualTo(20);
+  }
+
   @Test
   void theRequestsOfAnAccountHaveALimitOfTheirOwn() {
     int allowed = 0;

@@ -37,6 +37,7 @@ public class TokenServiceImpl implements TokenService {
   private final RefreshTokenRepository refreshTokens;
   private final UserRepository users;
   private final AccessTokens accessTokens;
+  private final RefreshTokenSigner refreshTokenSigner;
   private final TransactionOperations transactions;
   private final ApplicationEventPublisher events;
   private final Clock clock;
@@ -44,13 +45,15 @@ public class TokenServiceImpl implements TokenService {
   private final Duration maxInactivity;
 
   public TokenServiceImpl(SessionRepository sessions, RefreshTokenRepository refreshTokens, UserRepository users,
-      AccessTokens accessTokens, TransactionOperations transactions, ApplicationEventPublisher events, Clock clock,
+      AccessTokens accessTokens, RefreshTokenSigner refreshTokenSigner, TransactionOperations transactions,
+      ApplicationEventPublisher events, Clock clock,
       @Value("${app.session.max-lifetime}") Duration maxLifetime,
       @Value("${app.session.max-inactivity}") Duration maxInactivity) {
     this.sessions = sessions;
     this.refreshTokens = refreshTokens;
     this.users = users;
     this.accessTokens = accessTokens;
+    this.refreshTokenSigner = refreshTokenSigner;
     this.transactions = transactions;
     this.events = events;
     this.clock = clock;
@@ -100,15 +103,16 @@ public class TokenServiceImpl implements TokenService {
   private Tokens issue(Session session, Instant now) {
     Instant inactiveAt = session.getLastActivityAt().plus(maxInactivity);
     Instant end = inactiveAt.isBefore(session.getExpiresAt()) ? inactiveAt : session.getExpiresAt();
-    String refreshToken = SecureTokens.generate();
+    Long userId = session.getUser().getId();
+    String refreshToken = refreshTokenSigner.issue(session.getId(), userId, session.getExpiresAt());
     refreshTokens.save(RefreshToken.builder()
         .session(session)
         .tokenHash(SecureTokens.sha256Hex(refreshToken))
         .createdAt(now)
         .expiresAt(end)
         .build());
-    return new Tokens(accessTokens.create(session.getUser().getId(), session.getId(), end), refreshToken,
-        session.getUser());
+    return new Tokens(accessTokens.create(userId, session.getId(), end), refreshToken, session.getExpiresAt(),
+        maxInactivity, session.getUser());
   }
 
   /** Why a token was not exchanged; ends all sessions of the user if it was used a second time. */
@@ -121,10 +125,19 @@ public class TokenServiceImpl implements TokenService {
       endAllSessionsOfTokenUser(hash, now).ifPresent(userId -> {
         // Neutral: it can also be a browser that never received the answer to its last refresh.
         log.warn("A refresh token was used again after its exchange: all sessions of user id {} were ended", userId);
-        events.publishEvent(new RefreshTokenReused(userId, now));
+        publishReuse(userId, now);
       });
     }
     return new AuthException("INVALID_REFRESH_TOKEN");
+  }
+
+  /** The sessions have ended already: a listener that fails must not turn the answer into an error 500. */
+  private void publishReuse(Long userId, Instant now) {
+    try {
+      events.publishEvent(new RefreshTokenReused(userId, now));
+    } catch (RuntimeException e) {
+      log.error("The event about the refresh token of user id {} was not handled", userId, e);
+    }
   }
 
   @Override

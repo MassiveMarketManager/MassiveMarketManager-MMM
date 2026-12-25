@@ -21,7 +21,9 @@ import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
 import com.massivemarketmanager.backend.user.UserRole;
 import jakarta.security.auth.message.AuthException;
+import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,8 +44,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 /** Sessions (#103) as a client sees them: the answers to a refresh, and who the current user is. */
 @WebMvcTest(controllers = {AuthController.class, UserController.class})
-@Import({SecurityConfig.class, KnownDevices.class, AccessTokens.class, TimeConfig.class, Limiter.class,
-    CurrentUserService.class, UserMapperImpl.class})
+@Import({SecurityConfig.class, KnownDevices.class, AccessTokens.class, RefreshTokenSigner.class, TimeConfig.class,
+    Limiter.class, CurrentUserService.class, UserMapperImpl.class})
 @TestPropertySource(properties = "security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==")
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
@@ -51,37 +53,51 @@ class SessionWebTest {
 
   @Autowired MockMvc mvc;
   @Autowired AccessTokens accessTokens;
+  @Autowired RefreshTokenSigner refreshTokens;
   @MockitoBean AuthService authService;
   @MockitoBean VerificationService verificationService;
   @MockitoBean TokenService tokenService;
   @MockitoBean UserRepository users;
 
-  private MockHttpServletResponse send(String path) throws Exception {
-    return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{\"refreshToken\":\"r\"}"))
-        .andReturn().getResponse();
+  private static final String CSRF = "c".repeat(43);
+
+  /** With both cookies and the CSRF header, as the page sends it. What is refused: SessionCookieWebTest. */
+  private MockHttpServletResponse send(String path, String token) throws Exception {
+    return mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{\"inactiveSeconds\":5}")
+        .cookie(new Cookie(SessionCookies.REFRESH, token), new Cookie(SessionCookies.CSRF, CSRF))
+        .header(CsrfCookie.HEADER, CSRF)).andReturn().getResponse();
+  }
+
+  private String token() {
+    return refreshTokens.issue(70, 7, Instant.now().plusSeconds(600));
   }
 
   /** 401 means "sign in", 409 "your other request has the new tokens": a page must not mix them up. */
   @ParameterizedTest
   @CsvSource({"INVALID_REFRESH_TOKEN, 401", "REFRESH_TOKEN_ALREADY_EXCHANGED, 409", "INVALID_INACTIVITY, 400"})
   void aRefusedRefreshSaysWhatToDo(String code, int status) throws Exception {
-    when(authService.refresh(any(), anyLong())).thenThrow(new AuthException(code));
+    when(authService.refresh(any(), anyLong(), any())).thenThrow(new AuthException(code));
 
-    var response = send("/api/auth/refresh");
+    var response = send("/api/auth/session/refresh", token());
 
     assertThat(response.getStatus()).isEqualTo(status);
     assertThat(response.getContentAsString()).isEqualTo("{\"error\":\"" + code + "\"}");
+    // Another tab may have received new cookies a moment ago: a refusal must not touch them.
+    assertThat(response.getHeaders("Set-Cookie")).isEmpty();
+    assertThat(response.getHeader("Cache-Control")).contains("no-store");
   }
 
   @Test
   void theTokenOfTheRequestIsExchangedAndUsedToSignOut() throws Exception {
-    when(authService.refresh(any(), anyLong())).thenReturn(new AuthResponseDto("a", "r2", "Bearer", 900, null));
+    String token = token();
+    when(authService.refresh(any(), anyLong(), any()))
+        .thenReturn(new AuthService.Refresh(new AuthResponseDto("a", "Bearer", 900, 14_400, 3_600, null), List.of()));
 
-    assertThat(send("/api/auth/refresh").getStatus()).isEqualTo(200);
-    assertThat(send("/api/auth/logout").getStatus()).isEqualTo(204);
+    assertThat(send("/api/auth/session/refresh", token).getStatus()).isEqualTo(200);
+    assertThat(send("/api/auth/session/logout", token).getStatus()).isEqualTo(204);
 
-    verify(authService).refresh("r", 0);
-    verify(authService).logout("r");
+    verify(authService).refresh(token, 5, CSRF);
+    verify(authService).logout(token);
   }
 
   private MockHttpServletResponse read(String path) throws Exception {

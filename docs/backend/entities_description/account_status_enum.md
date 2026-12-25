@@ -20,6 +20,7 @@ The `AccountStatus` enum represents the lifecycle state of a user account in the
   - Security incidents (e.g., suspicious activity)
   - Policy violations
   - Manual administrative lock
+- Blocking an account must also end all its sessions, in the same transaction (`TokenService.endAllSessions`). Every request of a blocked account is refused anyway, but otherwise its sessions would come back when it is unblocked.
 
 ---
 

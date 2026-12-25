@@ -139,7 +139,8 @@ class InvitationPostgresTest extends PostgresTestDatabase {
   void anInvitedPersonConfirmsChoosesAPasswordAndSignsIn() throws Exception {
     String email = address("invited");
     when(tokenService.startSession(any())).thenReturn(Optional.of(
-        new TokenService.Tokens(new TokenService.AccessToken("a", Instant.now()), "r", null)));
+        new TokenService.Tokens(new TokenService.AccessToken("a", Instant.now()), "r", Instant.now(),
+            Duration.ofHours(1), null)));
 
     assertThat(invitations.invite(email)).isEqualTo(Outcome.INVITED);
     assertThat(user(email).getAccountStatus()).isEqualTo(AccountStatus.PENDING);

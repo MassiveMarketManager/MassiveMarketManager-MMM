@@ -59,10 +59,12 @@ public class RequestBodySizeFilter extends OncePerRequestFilter {
       @NonNull FilterChain chain) throws ServletException, IOException {
     boolean hasBody = request.getContentLengthLong() > 0 || request.getHeader(HttpHeaders.TRANSFER_ENCODING) != null;
     if (hasBody && !isJson(request.getContentType())) {
+      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store"); // Spring Security adds it only later
       response.setStatus(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value());
       return;
     }
     if (request.getContentLengthLong() > MAX_BODY_BYTES) {
+      response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
       response.sendError(HttpStatus.PAYLOAD_TOO_LARGE.value());
       return;
     }

@@ -34,12 +34,14 @@ class TokenServiceImplTest {
   private final UserRepository users = mock(UserRepository.class);
   private final AccessTokens accessTokens =
       new AccessTokens("dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", "mmm", 900, Clock.systemUTC());
-  private final TokenServiceImpl service = new TokenServiceImpl(sessions, refreshTokens, users, accessTokens,
+  private final RefreshTokenSigner signer =
+      new RefreshTokenSigner("dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==", Clock.systemUTC());
+  private final TokenServiceImpl service = new TokenServiceImpl(sessions, refreshTokens, users, accessTokens, signer,
       TransactionOperations.withoutTransaction(), mock(ApplicationEventPublisher.class), Clock.systemUTC(),
       Duration.ofHours(4), Duration.ofHours(1));
 
   @Test
-  void theAccessTokenIsTheUsersAndForTheNewSession() {
+  void bothTokensAreTheUsersAndForTheNewSession() {
     when(users.lockForSignIn(42L, "checked")).thenReturn(Optional.of(42L));
     when(sessions.save(any())).thenAnswer(inv -> {
       Session session = inv.getArgument(0);
@@ -50,6 +52,8 @@ class TokenServiceImplTest {
     var tokens = service.startSession(User.builder().id(42L).passwordHash("checked").build()).orElseThrow();
 
     assertThat(accessTokens.subject(tokens.access().token())).contains(new AccessTokens.Subject(42, 420));
+    assertThat(signer.read(tokens.refreshToken()))
+        .contains(new RefreshTokenSigner.Genuine(420, 42, tokens.refreshToken()));
   }
 
   /** A negative value would put the last activity into the future. */
@@ -83,7 +87,7 @@ class TokenServiceImplTest {
         return TransactionOperations.withoutTransaction().execute(action);
       }
     };
-    return new TokenServiceImpl(sessions, refreshTokens, users, accessTokens, transactions, events, clock,
+    return new TokenServiceImpl(sessions, refreshTokens, users, accessTokens, signer, transactions, events, clock,
         Duration.ofHours(4), Duration.ofHours(1));
   }
 

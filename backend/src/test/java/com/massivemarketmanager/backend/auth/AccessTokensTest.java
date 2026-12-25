@@ -17,11 +17,13 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -198,6 +200,64 @@ class AccessTokensTest {
       assertThatCode(() -> assertThat(tokens.subject(encoded + ".e30.e30")).isEmpty()).as(header)
           .doesNotThrowAnyException();
     }
+  }
+
+  /** Five parts are an encrypted token (JWE). We issue none, and nothing may be computed for one. */
+  @Test
+  void randomEncryptedTokensAreRefusedWithoutAnException() {
+    var algorithms = List.of("dir", "A256KW", "A256GCMKW", "PBES2-HS256+A128KW", "RSA-OAEP-256", "ECDH-ES", "HS256", "none", "x");
+    var fields = List.of("", ",\"p2c\":2147483647,\"p2s\":\"AAAAAAAAAAAAAAAAAAAAAA\"", ",\"iv\":\"AAAAAAAAAAAAAAAA\",\"tag\":\"AA\"",
+        ",\"epk\":{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"AA\",\"y\":\"AA\"}", ",\"zip\":\"DEF\"", ",\"crit\":[null]");
+    var random = new Random(103);
+    var tokens = withSecret(randomBase64Url(48));
+
+    for (int i = 0; i < 10_000; i++) {
+      String header = "{\"alg\":\"" + algorithms.get(random.nextInt(algorithms.size())) + "\",\"enc\":\""
+          + (random.nextBoolean() ? "A256GCM" : "A128CBC-HS256") + "\"" + fields.get(random.nextInt(fields.size())) + "}";
+      String token = base64Url(header) + random.ints(4, 0, 40)
+          .mapToObj(length -> {
+            byte[] part = new byte[length];
+            random.nextBytes(part);
+            return "." + Base64.getUrlEncoder().withoutPadding().encodeToString(part);
+          }).collect(Collectors.joining());
+      assertThatCode(() -> assertThat(tokens.subject(token)).isEmpty()).as(header).doesNotThrowAnyException();
+    }
+  }
+
+  /** Signed with our key, so the parser reads the claims: each one in turn is nested deeply instead of a value. */
+  @Test
+  void deeplyNestedClaimsAreRefusedWithoutAnException() throws Exception {
+    String secret = randomBase64Url(48);
+    var tokens = withSecret(secret);
+    var claims = Map.of("sub", "\"7\"", "sid", "\"70\"", "iss", "\"mmm\"", "aud", "[\"mmm-api\"]", "exp", "4102444800");
+    var random = new Random(103);
+
+    assertThat(tokens.subject(signed(claims, secret))).as("control").contains(SUBJECT);
+    for (String claim : claims.keySet()) {
+      for (int i = 0; i < 200; i++) {
+        int depth = 1 + random.nextInt(i % 2 == 0 ? 280 : 60);
+        boolean array = i % 2 == 0;
+        var changed = new HashMap<>(claims);
+        changed.put(claim, (array ? "[" : "{\"a\":").repeat(depth) + claims.get(claim) + (array ? "]" : "}").repeat(depth));
+        String token = signed(changed, secret);
+        assertThat(token.length()).isLessThanOrEqualTo(AccessTokens.MAX_LENGTH);
+        assertThatCode(() -> assertThat(tokens.subject(token)).isEmpty()).as(claim + " " + depth).doesNotThrowAnyException();
+      }
+    }
+  }
+
+  /** Written by hand: a JWT library would refuse to create such claims. */
+  private static String signed(Map<String, String> claims, String secret) throws Exception {
+    String content = base64Url("{\"alg\":\"HS256\"}") + "." + base64Url(claims.entrySet().stream()
+        .map(claim -> "\"" + claim.getKey() + "\":" + claim.getValue()).collect(Collectors.joining(",", "{", "}")));
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(keyOf(secret));
+    byte[] signature = mac.doFinal(content.getBytes(StandardCharsets.US_ASCII));
+    return content + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(signature);
+  }
+
+  private static String base64Url(String text) {
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(text.getBytes(StandardCharsets.UTF_8));
   }
 
   @Test

@@ -1,17 +1,20 @@
 package com.massivemarketmanager.backend.config;
 
+import com.massivemarketmanager.backend.auth.CsrfCookie;
+import com.massivemarketmanager.backend.auth.SessionCookies;
 import com.massivemarketmanager.backend.security.JwtTokenFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 
 /**
  * Before adding "sign in with ..." (OAuth 2.0 / OpenID Connect), read
@@ -26,8 +29,21 @@ public class SecurityConfig {
 
   @Bean
   public SecurityFilterChain securityFilterChain(HttpSecurity http) {
+    var csrfCookie = new CsrfCookie();
+    var sessionEndpoints = PathPatternRequestMatcher.withDefaults().matcher(SessionCookies.PATH + "/**");
     http
-        .csrf(AbstractHttpConfigurer::disable)
+        // Another site can make a browser send a request, but only with what the browser adds by itself:
+        // cookies. Only the session endpoints are authenticated by one, so only they need a CSRF token.
+        // "Authorization: Bearer" is added by our own script. Nobody can be signed in from another site
+        // either: sign-in accepts only JSON (RequestBodySizeFilter), and before sending JSON to another
+        // site a browser asks whether it may (CorsConfig).
+        .csrf(csrf -> csrf
+                .csrfTokenRepository(csrfCookie)
+                .csrfTokenRequestHandler(csrfCookie)
+                // Matched on the decoded path, as Spring MVC does it. OPTIONS is that question of the browser.
+                .requireCsrfProtectionMatcher(request ->
+                        !HttpMethod.OPTIONS.matches(request.getMethod()) && sessionEndpoints.matches(request))
+        )
         .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         // No Referer to other sites: pages such as the sign-up confirmation handle secret tokens.
         .headers(h -> h.referrerPolicy(rp -> rp.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER)))
