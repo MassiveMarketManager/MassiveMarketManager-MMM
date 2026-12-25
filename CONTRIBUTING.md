@@ -65,36 +65,40 @@ A change that touches more than one of `backend/`, `frontend/` and `ml/` needs *
 
 ### Backend
 
-Requirements: JDK 25, Docker.
+Requirements: JDK 25, Docker (running, also for the tests).
 
 ```bash
 cd backend
-./mvnw test                      # repository tests on H2, no Docker needed
+./mvnw test                      # some tests start PostgreSQL in Docker
 cp env.example .env              # then fill in the values
 docker compose --profile dev up -d --build
 ```
 
-The app is served on `http://localhost:9000`. For local runs set `APP_FRONTEND_BASE_URL=http://localhost:9000` in `.env`, otherwise links in emails point to production.
+The API is served on `http://localhost:9000`, without the website: start the frontend as described below. For local runs set `APP_FRONTEND_BASE_URL=http://localhost:5173` in `.env`, otherwise links in emails point to production.
+
+All mail lands in Mailpit at `http://localhost:8025`. Accounts are created by [invitation](docs/backend/invitations.md).
 
 ### Frontend
 
-Requirements: Node.js 20.19+ or 22.12+ (required by Vite 7).
+Requirements: Node.js 22.13+ (CI uses the version in `frontend/.nvmrc`).
 
 ```bash
 cd frontend
 npm ci
-echo "VITE_API_BASE_URL=http://localhost:9000" > .env.local   # backend from above
 npm run dev
 ```
+
+Open `http://localhost:5173`. Vite passes requests to `/api/` on to the backend at `127.0.0.1:9000`, so `APP_PORT` must stay 9000. Do not set `VITE_API_BASE_URL`: the page and the API must have the same origin, otherwise you cannot stay signed in. If you still have it in `.env.local` from an earlier version of this guide, remove it.
 
 Before opening a PR:
 
 ```bash
 npm run lint
+npm test
 npm run build
 ```
 
-`npm run lint` currently reports errors in files unrelated to most changes. Make sure your PR does not add new ones.
+All three must finish without errors. CI runs them too.
 
 ## Pull requests
 
@@ -105,7 +109,7 @@ npm run build
 - **Commit messages** follow Conventional Commits: `fix: …`, `feat: …`, `test: …`, `ci: …`, `chore: …`, `docs: …`.
 - **Never commit secrets** — `.env`, keys, tokens, database dumps.
 
-CI runs backend tests on PRs into `feature/backend`. For first-time contributors GitHub asks a maintainer to approve the workflow run, so checks may show as pending for a while.
+CI runs the backend tests on PRs into `feature/backend`, and lint, tests and the build on PRs into `feature/frontend`. For first-time contributors GitHub asks a maintainer to approve the workflow run, so checks may show as pending for a while.
 
 ## AI-assisted contributions
 

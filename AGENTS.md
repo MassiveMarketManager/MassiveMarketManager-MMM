@@ -36,14 +36,15 @@ git diff --stat upstream/feature/frontend...HEAD    # must list only frontend/ f
 Backend (`backend/`):
 
 ```bash
-./mvnw test
+./mvnw test      # needs Docker: some tests start PostgreSQL
 ```
 
 Frontend (`frontend/`):
 
 ```bash
 npm ci
-npm run lint     # must not add new errors; existing ones in other files are known
+npm run lint     # must report no errors
+npm test
 npm run build
 ```
 
@@ -53,7 +54,7 @@ For UI changes, check the result in both the light and the dark theme and attach
 
 - Backend: Spring Boot 4, Hibernate 7, Java 25. Repository tests use `@DataJpaTest` and must call `entityManager.clear()` before reading back. Compare `BigDecimal` by value (`compareTo` / `isEqualByComparingTo`), not `equals`.
 - Frontend: use theme tokens (`bg-card`, `text-foreground`, `bg-accent`, `border-destructive`, …), not fixed colors like `bg-white` or `gray-*`, so both themes work.
-- Schema changes: `ddl-auto=update` only adds columns and constraints, it never changes or drops them. If your change alters an existing column or constraint, say so in the PR description.
+- Schema changes: only through a new Flyway migration in `backend/src/main/resources/db/migration`, never by editing an existing one. Hibernate only validates (`ddl-auto=validate`), so entities and migrations must match. If your change alters an existing column or constraint, say so in the PR description.
 - Commit messages: Conventional Commits (`fix:`, `feat:`, `test:`, `ci:`, `chore:`, `docs:`).
 
 ## 5. Pull request description
