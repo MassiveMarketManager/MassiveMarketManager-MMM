@@ -1,6 +1,7 @@
 package com.massivemarketmanager.backend.auth;
 
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.massivemarketmanager.backend.user.User;
 import jakarta.persistence.*;
 import lombok.*;
@@ -24,6 +25,7 @@ public class EmailVerificationToken {
     private Long id;
 
     /** SHA-256 (hex) of the token sent by mail; the token itself is never stored. */
+    @JsonIgnore
     @Column(name = "token_hash", nullable = false, unique = true, length = 128)
     private String tokenHash;
 

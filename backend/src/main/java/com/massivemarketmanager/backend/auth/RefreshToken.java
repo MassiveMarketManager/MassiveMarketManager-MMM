@@ -1,5 +1,6 @@
 package com.massivemarketmanager.backend.auth;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.massivemarketmanager.backend.user.User;
 import jakarta.persistence.*;
 import lombok.*;
@@ -25,6 +26,7 @@ public class RefreshToken {
   @JoinColumn(name = "user_id", nullable = false)
   private User user;
 
+  @JsonIgnore
   @Column(nullable = false, length = 200)
   private String tokenHash;
 
