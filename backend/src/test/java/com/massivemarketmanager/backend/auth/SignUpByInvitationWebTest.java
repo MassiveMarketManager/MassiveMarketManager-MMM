@@ -56,6 +56,7 @@ class SignUpByInvitationWebTest {
   @MockitoBean VerificationService verificationService;
   @MockitoBean CurrentUserService currentUserService;
   @MockitoBean UserRepository users;
+  @MockitoBean TokenService tokenService;
 
   /** Everything a client could tell two answers apart by. */
   private String signUp(String path, String body) throws Exception {

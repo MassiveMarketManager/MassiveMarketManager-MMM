@@ -329,8 +329,33 @@ class AuthServiceTest {
   }
 
   private void issuesTokens() {
-    when(tokenService.createAccessToken(any())).thenReturn(new TokenService.AccessToken("a", NOW));
-    when(tokenService.rotateRefreshToken(any())).thenReturn(new TokenService.RefreshTokenView("r", NOW));
+    when(tokenService.startSession(any())).thenAnswer(inv -> Optional.of(
+        new TokenService.Tokens(new TokenService.AccessToken("a", NOW), "r", inv.getArgument(0))));
+  }
+
+  /** A new password, a blocked account or a lost race for the upgrade: try again, but it was no wrong password. */
+  @Test
+  void anAccountThatChangedDuringTheSignInIsAskedAgainAndNotPaused() {
+    existing(AccountStatus.ACTIVE, "right password");
+    when(tokenService.startSession(any())).thenReturn(Optional.empty());
+
+    for (int i = 0; i < 10; i++) {
+      assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null))
+          .isInstanceOf(PasswordHashingBusyException.class);
+    }
+  }
+
+  /** Not the upgraded one: the stored hash is the other request's, so the session must not start with ours. */
+  @Test
+  void afterALostRaceForTheUpgradeTheCheckedHashIsCompared() throws AuthException {
+    String checked = existing(AccountStatus.ACTIVE, "right password").getPasswordHash();
+    issuesTokens();
+    org.mockito.Mockito.doReturn(true).when(encoder).upgradeEncoding(checked);
+    when(users.replacePasswordHash(any(), any(), any())).thenReturn(0);
+
+    service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, null);
+
+    verify(tokenService).startSession(org.mockito.ArgumentMatchers.argThat(u -> checked.equals(u.getPasswordHash())));
   }
 
   @Test
