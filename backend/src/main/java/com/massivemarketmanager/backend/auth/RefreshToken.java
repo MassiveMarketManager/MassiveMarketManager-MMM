@@ -1,5 +1,6 @@
 package com.massivemarketmanager.backend.auth;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.OnDelete;
@@ -27,6 +28,7 @@ public class RefreshToken {
   @OnDelete(action = OnDeleteAction.CASCADE)
   private Session session;
 
+  @JsonIgnore
   @Column(nullable = false, length = 200)
   private String tokenHash;
 
