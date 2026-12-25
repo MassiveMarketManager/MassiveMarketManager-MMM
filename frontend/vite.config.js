@@ -12,4 +12,15 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  server: {
+    proxy: {
+      // Vite matches a key as a prefix: without the trailing slash, /apiary would be passed on too.
+      "/api/": {
+        // Not "localhost": it may resolve to ::1, and the backend listens on 127.0.0.1 only.
+        target: "http://127.0.0.1:9000",
+        // The backend must see the Host the browser used, so that it matches Origin.
+        changeOrigin: false,
+      },
+    },
+  },
 })
