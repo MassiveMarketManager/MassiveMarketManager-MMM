@@ -22,9 +22,20 @@ Dockerfile*                                                 @MassiveMarketManage
 package.json                                                @MassiveMarketManager/maintainers
 package-lock.json                                           @MassiveMarketManager/maintainers
 
-# Security configuration, authentication, encryption of wallet keys
+# Security configuration, authentication, accounts, request limits, error answers, encryption of
+# wallet keys, database schema
 /backend/src/main/java/com/massivemarketmanager/backend/config/     @MassiveMarketManager/maintainers
 /backend/src/main/java/com/massivemarketmanager/backend/security/   @MassiveMarketManager/maintainers
 /backend/src/main/java/com/massivemarketmanager/backend/auth/       @MassiveMarketManager/maintainers
+/backend/src/main/java/com/massivemarketmanager/backend/limits/     @MassiveMarketManager/maintainers
 /backend/src/main/java/com/massivemarketmanager/backend/encryption/ @MassiveMarketManager/maintainers
+/backend/src/main/java/com/massivemarketmanager/backend/user/       @MassiveMarketManager/maintainers
+/backend/src/main/java/com/massivemarketmanager/backend/exception/  @MassiveMarketManager/maintainers
 /backend/src/main/resources/application*.properties                 @MassiveMarketManager/maintainers
+/backend/src/main/resources/invitations.properties                  @MassiveMarketManager/maintainers
+/backend/src/main/resources/META-INF/spring.factories               @MassiveMarketManager/maintainers
+/backend/src/main/resources/db/migration/                           @MassiveMarketManager/maintainers
+/backend/src/main/resources/passwords/                              @MassiveMarketManager/maintainers
+
+# Tests: they guard the security settings above, a weaker test would let a weaker setting through
+/backend/src/test/                                          @MassiveMarketManager/maintainers

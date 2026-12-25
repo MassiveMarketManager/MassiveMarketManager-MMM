@@ -1,5 +1,6 @@
 // In production the frontend is served by the backend (same origin),
-// so API_BASE_URL should be empty. For local dev, override via .env.local
+// so API_BASE_URL should be empty. Leave it empty in local dev too: the Vite proxy keeps the API
+// on the page's origin, and the login cookies would not work across origins.
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ""
 
 export const TOKEN_STORAGE_KEY = "mmm_access_token"
