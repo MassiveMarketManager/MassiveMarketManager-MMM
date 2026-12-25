@@ -158,17 +158,22 @@ public class TokenServiceImpl implements TokenService {
     sessions.endAll(userId, clock.instant());
   }
 
-  /** @return the user, if the token's session was live and all sessions were ended because of that */
+  /**
+   * For a sign-out inactivity does not matter (TokenService). The alarm has already checked with the same
+   * {@code now} that the session is live, and its last activity never moves back.
+   *
+   * @return the user, if the token's session was open and all sessions were ended because of that
+   */
   private Optional<Long> endAllSessionsOfTokenUser(String hash, Instant now) {
     return transactions.execute(status -> {
-      Long userId = refreshTokens.findUserOfLiveSession(hash, now, activeSince(now)).orElse(null);
+      Long userId = refreshTokens.findUserOfOpenSession(hash, now).orElse(null);
       if (userId == null) {
         return Optional.<Long>empty();
       }
       users.lockById(userId);
       // Again under the lock: the session may have ended while waiting for it. Then the others are
       // newer sign-ins, and an old token must not end them.
-      return refreshTokens.findUserOfLiveSession(hash, now, activeSince(now))
+      return refreshTokens.findUserOfOpenSession(hash, now)
           .filter(id -> sessions.endAll(id, now) > 0);
     });
   }

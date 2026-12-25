@@ -242,8 +242,8 @@ public class AuthService {
   }
 
   /**
-   * Ends all sessions of the user. Deliberately silent when the token is unknown or its session has
-   * ended, so signing out twice is not an error.
+   * Ends all sessions of the user, see {@link TokenService#signOut}. Deliberately silent when there is
+   * nothing to end, so signing out twice is not an error.
    */
   public void logout(String refreshToken) {
     tokenService.signOut(refreshToken);
