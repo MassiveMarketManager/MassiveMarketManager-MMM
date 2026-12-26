@@ -76,7 +76,7 @@ public class AuthController {
     // that get no mail. Otherwise the limit would tell which addresses have an account.
     Duration closedFor = limiter.tryTakeSignUp();
     if (!closedFor.isZero()) {
-      securityLog.failure(Event.REGISTRATION, Reason.SIGN_UP_CLOSED, null, null, http);
+      securityLog.count(Event.REGISTRATION, Reason.SIGN_UP_CLOSED, http);
       return CompletableFuture.failedFuture(new SignUpClosedException(closedFor));
     }
     // One line whatever the address is, and before the remaining time is computed, which then hides it too.
@@ -147,8 +147,16 @@ public class AuthController {
     AuthService.SignIn result;
     try {
       result = authService.signIn(request, ClientAddress.of(http), device);
-    } catch (AuthException | PasswordHashingBusyException e) {
-      securityLog.failure(Event.SIGN_IN, reasonOf(e), userOf(e), null, http);
+    } catch (AuthException | AccountChangedException e) {
+      Reason reason = reasonOf(e);
+      if (reason == Reason.INVALID_CREDENTIALS) { // the same call with and without an account: the user can be null
+        securityLog.count(Event.SIGN_IN, reason, userOf(e), null, http);
+      } else {
+        securityLog.failure(Event.SIGN_IN, reason, userOf(e), null, http);
+      }
+      throw e;
+    } catch (PasswordHashingBusyException e) {
+      securityLog.count(Event.SIGN_IN, Reason.BUSY, http);
       throw e;
     } catch (SignInRefusedException e) { // not every TooManyAttemptsException: an ordinary limit is no event
       securityLog.count(Event.SIGN_IN, e.reason(), http);
@@ -183,7 +191,7 @@ public class AuthController {
     try {
       result = authService.refresh(cookie.token(), request.inactiveSeconds(), csrfToken);
     } catch (AuthException e) {
-      securityLog.failure(Event.TOKEN_REFRESH, reasonOf(e), cookie.userId(), cookie.sessionId(), http);
+      securityLog.count(Event.TOKEN_REFRESH, reasonOf(e), cookie.userId(), cookie.sessionId(), http);
       throw e;
     }
     securityLog.success(Event.TOKEN_REFRESH, cookie.userId(), cookie.sessionId(), http);
@@ -211,13 +219,20 @@ public class AuthController {
 
   /** The code of an AuthException is only compared, never logged: the log gets nothing but the enum. */
   private static Reason reasonOf(Exception e) {
-    return e instanceof PasswordHashingBusyException ? Reason.BUSY
-        : Arrays.stream(Reason.values()).filter(reason -> reason.name().equals(e.getMessage())).findFirst()
-            .orElse(Reason.OTHER);
+    return switch (e) {
+      case AccountChangedException _ -> Reason.ACCOUNT_CHANGED;
+      case PasswordHashingBusyException _ -> Reason.BUSY;
+      default -> Arrays.stream(Reason.values()).filter(reason -> reason.name().equals(e.getMessage())).findFirst()
+          .orElse(Reason.OTHER);
+    };
   }
 
   private static Long userOf(Exception e) {
-    return e instanceof AccountAuthException known ? known.userId() : null;
+    return switch (e) {
+      case AccountAuthException known -> known.userId();
+      case AccountChangedException changed -> changed.userId();
+      default -> null;
+    };
   }
 
   private static String[] headers(List<ResponseCookie> cookies) {

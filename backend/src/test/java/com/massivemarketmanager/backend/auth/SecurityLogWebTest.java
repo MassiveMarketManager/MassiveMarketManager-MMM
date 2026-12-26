@@ -328,12 +328,76 @@ class SecurityLogWebTest {
     assertLogged(line("EMAIL_VERIFICATION", "BUSY", "-", "-"));
   }
 
+  @Test
+  void signInsOfABusyServerAreOneLine() throws Exception {
+    doThrow(new PasswordHashingBusyException()).when(encoder).matches(any(), any());
+
+    for (String email : List.of(ALICE, NOBODY, ALICE)) {
+      assertThat(status(signIn(email, PASSWORD))).isEqualTo(503);
+    }
+
+    assertThat(lines.all()).isEmpty(); // not one line each
+    assertLogged(line("SIGN_IN", "BUSY", "-", "-", 3));
+  }
+
+  /** Only the log knows that the password was right; the client sees a busy server. */
+  @Test
+  void anAccountThatChangedDuringTheSignInHasItsOwnReasonButTheAnswerOfABusyServer() throws Exception {
+    when(users.lockForSignIn(eq(7L), anyString())).thenReturn(Optional.empty());
+    var changed = send(signIn(ALICE, PASSWORD));
+    assertThat(lines.all()).containsExactly(line("SIGN_IN", "ACCOUNT_CHANGED", 7, "-")); // at once, not counted
+    assertLogged(line("SIGN_IN", "ACCOUNT_CHANGED", 7, "-"));
+
+    doThrow(new PasswordHashingBusyException()).when(encoder).matches(any(), any());
+    var busy = send(signIn(ALICE, PASSWORD));
+
+    assertThat(changed.getStatus()).isEqualTo(503);
+    assertThat(changed.getContentAsString()).isEqualTo("{\"error\":\"SERVER_BUSY\"}");
+    assertThat(changed.getHeader("Retry-After")).isEqualTo("2");
+    assertThat(answer(changed)).isEqualTo(answer(busy));
+  }
+
   // ----- signing in after wrong passwords -----
 
   private void wrongPasswords(int count, String email) throws Exception {
     for (int i = 0; i < count; i++) {
       assertThat(status(signIn(email, WRONG))).isEqualTo(401);
     }
+  }
+
+  @Test
+  void wrongPasswordsAreOneLineForEachAccountAndOneForAllUnknownAddresses() throws Exception {
+    wrongPasswords(3, ALICE);
+    wrongPasswords(1, NOBODY);
+    wrongPasswords(1, "somebody.else@example.com");
+
+    assertThat(lines.all()).isEmpty(); // not one line each
+    assertLogged(line("SIGN_IN", "INVALID_CREDENTIALS", 7, "-", 3), line("SIGN_IN", "INVALID_CREDENTIALS", "-", "-", 2));
+  }
+
+  /** The account stays visible, however many clients try it. */
+  @Test
+  void wrongPasswordsForOneAccountFromManyClientsAreBounded() throws Exception {
+    for (int i = 1; i <= 12; i++) {
+      String from = "198.51.100." + i;
+      assertThat(mvc.perform(signIn(ALICE, WRONG).with(r -> {
+        r.setRemoteAddr(from);
+        return r;
+      })).andReturn().getResponse().getStatus()).isEqualTo(401);
+    }
+
+    assertThat(lines.all()).isEmpty();
+    securityLog.writeCounts();
+    String known = "event=SIGN_IN outcome=FAILURE reason=INVALID_CREDENTIALS user=7 session=- client=";
+    assertThat(lines.withoutTime()).containsExactly(known + "198.51.100.1 count=1", known + "198.51.100.2 count=1",
+        known + "198.51.100.3 count=1", known + "198.51.100.4 count=1", known + "198.51.100.5 count=1",
+        known + "- count=7");
+  }
+
+  /** The wrong passwords that were only needed to get to the pause or to the end of the budget. */
+  private void forgetWhatWasLogged() {
+    securityLog.writeCounts();
+    lines.clear();
   }
 
   private List<String> logged() {
@@ -345,7 +409,7 @@ class SecurityLogWebTest {
   @Test
   void aPauseIsOneLineForAllRefusals() throws Exception {
     wrongPasswords(5, ALICE);
-    lines.clear();
+    forgetWhatWasLogged();
 
     for (int i = 0; i < 4; i++) {
       assertThat(status(signIn(ALICE, PASSWORD))).isEqualTo(429);
@@ -360,7 +424,7 @@ class SecurityLogWebTest {
     for (int i = 0; i < 8; i++) {
       wrongPasswords(1, "user" + i + "@example.com");
     }
-    lines.clear();
+    forgetWhatWasLogged();
 
     for (int i = 10; i < 13; i++) {
       assertThat(status(signIn("user" + i + "@example.com", WRONG))).isEqualTo(429);
@@ -373,7 +437,6 @@ class SecurityLogWebTest {
     wrongPasswords(5, ALICE);
     assertThat(status(signIn(ALICE, WRONG))).isEqualTo(429);
     wrongPasswords(3, NOBODY);
-    lines.clear();
 
     assertThat(status(signIn(BOB, WRONG))).isEqualTo(429); // the budget of the client
     assertThat(status(signIn(ALICE, WRONG))).isEqualTo(429); // the pause of the address, which is checked first
@@ -381,7 +444,8 @@ class SecurityLogWebTest {
     assertThat(status(signIn(ALICE, WRONG))).isEqualTo(429);
 
     assertThat(logged()).containsExactlyInAnyOrder(line("SIGN_IN", "SIGN_IN_PAUSED", "-", "-", 3),
-        line("SIGN_IN", "WRONG_PASSWORD_LIMIT", "-", "-", 2));
+        line("SIGN_IN", "WRONG_PASSWORD_LIMIT", "-", "-", 2), line("SIGN_IN", "INVALID_CREDENTIALS", 7, "-", 5),
+        line("SIGN_IN", "INVALID_CREDENTIALS", "-", "-", 3));
   }
 
   /** A device cookie of somebody else: then the guard counts the ordinary limits, see SignInGuard. */
@@ -478,7 +542,9 @@ class SecurityLogWebTest {
     doReturn(Duration.ofHours(1)).when(limiter).tryTakeSignUp();
 
     assertThat(status(signUp(NOBODY))).isEqualTo(503);
-    assertLogged(line("REGISTRATION", "SIGN_UP_CLOSED", "-", "-"));
+    assertThat(status(signUp(ALICE))).isEqualTo(503);
+    assertThat(lines.all()).isEmpty();
+    assertLogged(line("REGISTRATION", "SIGN_UP_CLOSED", "-", "-", 2));
   }
 
   @Test
@@ -542,6 +608,7 @@ class SecurityLogWebTest {
     exchangedBefore(Duration.ofMinutes(1));
 
     assertThat(status(session(REFRESH, token))).isEqualTo(401);
+    assertThat(lines.all()).containsExactly(line("TOKEN_REUSED", "ALL_SESSIONS_ENDED", 7, 70)); // at once
     assertLogged(line("TOKEN_REUSED", "ALL_SESSIONS_ENDED", 7, 70),
         line("TOKEN_REFRESH", "INVALID_REFRESH_TOKEN", 7, 70));
   }
@@ -585,7 +652,7 @@ class SecurityLogWebTest {
   }
 
   @Test
-  void refreshesWithoutAGenuineCookieAreCountedAndGenuineOnesAreNot() throws Exception {
+  void failedRefreshesAreCountedAndThoseWithAGenuineCookiePerSession() throws Exception {
     assertThat(status(session(REFRESH))).isEqualTo(401);
     assertThat(status(session(REFRESH, "forged"))).isEqualTo(401);
     assertThat(status(session(REFRESH, token, token))).isEqualTo(401);
@@ -596,8 +663,11 @@ class SecurityLogWebTest {
     secrets.add(unknown);
     assertThat(status(session(REFRESH, unknown))).isEqualTo(401);
     assertThat(status(session(REFRESH, unknown))).isEqualTo(401);
-    assertLogged(line("TOKEN_REFRESH", "INVALID_REFRESH_TOKEN", 7, 80),
-        line("TOKEN_REFRESH", "INVALID_REFRESH_TOKEN", 7, 80));
+    exchangedBefore(Duration.ofSeconds(2));
+    assertThat(status(session(REFRESH, token))).isEqualTo(409);
+    assertThat(lines.all()).isEmpty();
+    assertLogged(line("TOKEN_REFRESH", "INVALID_REFRESH_TOKEN", 7, 80, 2),
+        line("TOKEN_REFRESH", "REFRESH_TOKEN_ALREADY_EXCHANGED", 7, 70, 1));
   }
 
   @Test
@@ -612,7 +682,7 @@ class SecurityLogWebTest {
     assertThat(status(withAccessToken(live))).isEqualTo(401); // the session is over
     assertLogged(line("ACCESS_TOKEN_REJECTED", "EXPIRED", "-", "-", 2),
         line("ACCESS_TOKEN_REJECTED", "INVALID", "-", "-", 1),
-        line("ACCESS_TOKEN_REJECTED", "SESSION_OVER", "-", "-", 1));
+        line("ACCESS_TOKEN_REJECTED", "SESSION_OVER", 7, 70, 1));
 
     when(sessions.findSignedIn(eq(7L), eq(70L), any(), any()))
         .thenReturn(Optional.of(new CurrentUser(7L, UserRole.USER, 70L)));

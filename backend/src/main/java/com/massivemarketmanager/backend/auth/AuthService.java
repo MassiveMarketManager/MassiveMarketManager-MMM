@@ -214,7 +214,7 @@ public class AuthService {
 
     // Empty if the account has changed since the password was checked: a new password, blocked, or
     // another sign-in has just upgraded the hash. Not a wrong password; the next try gets the exact answer.
-    var tokens = tokenService.startSession(user).orElseThrow(PasswordHashingBusyException::new);
+    var tokens = tokenService.startSession(user).orElseThrow(() -> new AccountChangedException(user.getId()));
     return new SignIn(response(tokens), cookies(tokens, SecureTokens.generate()), knownDevices.cookie(user),
         user.getId(), tokens.sessionId());
   }

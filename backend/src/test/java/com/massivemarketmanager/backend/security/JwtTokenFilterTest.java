@@ -123,7 +123,7 @@ class JwtTokenFilterTest {
     filter("Bearer invalid as well");
 
     assertThat(logged()).containsExactlyInAnyOrder(
-        "event=ACCESS_TOKEN_REJECTED outcome=FAILURE reason=SESSION_OVER user=- session=- client=203.0.113.7 count=1",
+        "event=ACCESS_TOKEN_REJECTED outcome=FAILURE reason=SESSION_OVER user=99 session=10 client=203.0.113.7 count=1",
         "event=ACCESS_TOKEN_REJECTED outcome=FAILURE reason=EXPIRED user=- session=- client=203.0.113.7 count=1",
         "event=ACCESS_TOKEN_REJECTED outcome=FAILURE reason=INVALID user=- session=- client=203.0.113.7 count=2");
   }

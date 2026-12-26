@@ -161,7 +161,113 @@ class SecurityLogTest {
     assertThat(lines.withoutTime()).hasSize(SecurityLog.MAX_COUNTERS + 2)
         .contains(rejectedLine(address(0), 2), rejectedLine(address(SecurityLog.MAX_COUNTERS - 1), 1),
             rejectedLine("-", 30),
-            "event=ACCESS_TOKEN_REJECTED outcome=FAILURE reason=INVALID user=- session=- client=- count=1");
+            // Another reason has places of its own.
+            "event=ACCESS_TOKEN_REJECTED outcome=FAILURE reason=INVALID user=- session=- client=" + address(0)
+                + " count=1");
+  }
+
+  /** The i-th client (/64) of one /48. */
+  private static String inOneNetwork(int i) {
+    return "2001:db8:1:" + Integer.toHexString(i) + "::1";
+  }
+
+  private static String clientInOneNetwork(int i) {
+    return "v6/64:20010db80001%04x".formatted(i);
+  }
+
+  private void over(long user, long session, String address) {
+    log.count(Event.ACCESS_TOKEN_REJECTED, Reason.SESSION_OVER, user, session, from(address));
+  }
+
+  private static String overLine(Object user, Object session, String client, long count) {
+    return "event=ACCESS_TOKEN_REJECTED outcome=FAILURE reason=SESSION_OVER user=" + user + " session=" + session
+        + " client=" + client + " count=" + count;
+  }
+
+  private long sumOfCounts() {
+    return lines.all().stream().mapToLong(line -> Long.parseLong(line.replaceFirst(".* count=", ""))).sum();
+  }
+
+  @Test
+  void oneNetworkTakesOnlyItsShareAndTheRestIsCountedForItAsAWhole() {
+    int clients = 3 * SecurityLog.MAX_COUNTERS;
+    for (int i = 0; i < clients; i++) {
+      rejected(inOneNetwork(i));
+    }
+    rejected(inOneNetwork(0));
+    rejected("2001:db8:2::1");
+    rejected("203.0.113.7");
+
+    log.writeCounts();
+
+    assertThat(lines.withoutTime()).hasSize(SecurityLog.MAX_SHARE + 3)
+        .contains(rejectedLine(clientInOneNetwork(0), 2),
+            rejectedLine(clientInOneNetwork(SecurityLog.MAX_SHARE - 1), 1),
+            rejectedLine("v6/48:20010db80001", clients - SecurityLog.MAX_SHARE),
+            rejectedLine("v6/64:20010db800020000", 1), rejectedLine("203.0.113.7", 1));
+  }
+
+  @Test
+  void oneUserTakesOnlyItsShareAndTheRestIsCountedForTheUserAsAWhole() {
+    int sessions = 3 * SecurityLog.MAX_COUNTERS;
+    for (int i = 0; i < sessions; i++) {
+      over(7, i, address(i));
+    }
+    over(7, 0, address(0));
+    over(9, 90, "203.0.113.7");
+
+    log.writeCounts();
+
+    assertThat(lines.withoutTime()).hasSize(SecurityLog.MAX_SHARE + 2)
+        .contains(overLine(7, 0, address(0), 2),
+            overLine(7, "-", "-", sessions - SecurityLog.MAX_SHARE),
+            overLine(9, 90, "203.0.113.7", 1));
+  }
+
+  /** The network has its share here too, but the user is known, which says more than the network. */
+  @Test
+  void manyUsersOfOneNetworkKeepTheirIds() {
+    for (int user = 0; user < SecurityLog.MAX_SHARE + 2; user++) {
+      over(user, 10 * user, inOneNetwork(user));
+      over(user, 10 * user + 1, inOneNetwork(user));
+    }
+
+    log.writeCounts();
+
+    assertThat(lines.withoutTime()).contains(overLine(0, 0, clientInOneNetwork(0), 1),
+        overLine(SecurityLog.MAX_SHARE, "-", "-", 2), overLine(SecurityLog.MAX_SHARE + 1, "-", "-", 2));
+    assertThat(sumOfCounts()).isEqualTo(2L * (SecurityLog.MAX_SHARE + 2));
+  }
+
+  @Test
+  void eventsWithoutAUserDoNotTakeThePlacesOfUsers() {
+    for (int i = 0; i < 2 * SecurityLog.MAX_COUNTERS; i++) {
+      log.count(Event.TOKEN_REFRESH, Reason.INVALID_REFRESH_TOKEN, from(address(i)));
+    }
+    log.count(Event.TOKEN_REFRESH, Reason.INVALID_REFRESH_TOKEN, 7L, 70L, from("203.0.113.7"));
+
+    log.writeCounts();
+
+    assertThat(lines.withoutTime()).contains("event=TOKEN_REFRESH outcome=FAILURE reason=INVALID_REFRESH_TOKEN "
+        + "user=7 session=70 client=203.0.113.7 count=1");
+  }
+
+  /** Everything at once, many networks and users too: bounded, and the sum is the number of events. */
+  @Test
+  void theNumberOfLinesIsBoundedAndNoCountIsDropped() {
+    int events = 0;
+    for (int i = 0; i < 2_000; i++) {
+      rejected("2001:db8:%x:%x::1".formatted(i / 20, i));
+      rejected(address(i));
+      over(i / 20, i, "2001:db8:%x:%x::1".formatted(i / 100, i));
+      over(i, i, address(i));
+      events += 4;
+    }
+
+    log.writeCounts();
+
+    assertThat(lines.withoutTime()).doesNotHaveDuplicates().hasSize(2 * (SecurityLog.MAX_COUNTERS + 1));
+    assertThat(sumOfCounts()).isEqualTo(events);
   }
 
   @Test
@@ -191,10 +297,15 @@ class SecurityLogTest {
     });
     try (var pool = Executors.newFixedThreadPool(threads)) {
       for (int t = 0; t < threads; t++) {
-        String client = "203.0.113." + (t % 2 + 1); // four threads share each counter
+        int kind = t % 4; // two threads share the counters of each kind
         pool.submit(() -> {
           for (int i = 0; i < each; i++) {
-            rejected(client);
+            switch (kind) {
+              case 0 -> rejected("203.0.113.1");
+              case 1 -> rejected(address(i % 200)); // more than there are places
+              case 2 -> rejected(inOneNetwork(i % 20)); // more than its share
+              default -> over(7, i % 20, "203.0.113.1");
+            }
           }
         });
       }
@@ -203,9 +314,9 @@ class SecurityLogTest {
     writer.join();
     log.writeCounts();
 
-    assertThat(lines.all()).hasSizeGreaterThan(2); // it was really written in between
-    assertThat(lines.all().stream().mapToLong(line -> Long.parseLong(line.replaceFirst(".* count=", ""))).sum())
-        .isEqualTo((long) threads * each);
+    // It was really written in between: once alone cannot give more lines than this.
+    assertThat(lines.all()).hasSizeGreaterThan(2 * (SecurityLog.MAX_COUNTERS + 1));
+    assertThat(sumOfCounts()).isEqualTo((long) threads * each);
   }
 
   // ----- the last minute -----

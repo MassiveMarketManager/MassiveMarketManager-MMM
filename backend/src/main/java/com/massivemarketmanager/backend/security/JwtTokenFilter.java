@@ -44,14 +44,15 @@ public class JwtTokenFilter extends OncePerRequestFilter {
 
         if (user == null) {
             // Only here: RequestLimitFilter has read the same token before, and each request counts once.
-            Reason reason = switch (token) {
-                case AccessTokens.Refused.NONE_SENT -> null;
-                case AccessTokens.Refused.EXPIRED -> Reason.EXPIRED;
-                case AccessTokens.Refused.INVALID -> Reason.INVALID;
-                case AccessTokens.Subject _ -> Reason.SESSION_OVER;
-            };
-            if (reason != null) {
-                securityLog.count(Event.ACCESS_TOKEN_REJECTED, reason, request);
+            switch (token) {
+                case AccessTokens.Refused.NONE_SENT -> { /* nothing was rejected */ }
+                case AccessTokens.Refused.EXPIRED ->
+                        securityLog.count(Event.ACCESS_TOKEN_REJECTED, Reason.EXPIRED, request);
+                case AccessTokens.Refused.INVALID ->
+                        securityLog.count(Event.ACCESS_TOKEN_REJECTED, Reason.INVALID, request);
+                case AccessTokens.Subject over -> // the signature was valid, so both ids are ours
+                        securityLog.count(Event.ACCESS_TOKEN_REJECTED, Reason.SESSION_OVER, over.userId(),
+                                over.sessionId(), request);
             }
             filterChain.doFilter(request, response);
             return;
