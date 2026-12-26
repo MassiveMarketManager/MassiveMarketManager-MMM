@@ -9,9 +9,12 @@ import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
@@ -25,9 +28,10 @@ import org.springframework.web.context.request.ServletRequestAttributes;
  * The log of security events (#171), one line each. The format is read by others and described in
  * docs/backend/security_events.md: change both together.
  *
- * <p>Takes only enums, ids and the request, of which it uses nothing but {@link ClientAddress}. So no
- * text from a client can get into a line, and nobody can forge one. Keep it that way: no parameter of
- * type String, and never a password, a token, a hash of one or an e-mail address.
+ * <p>Takes only enums, ids and the request, of which it uses the {@link ClientAddress} and, for a reuse,
+ * the session id of the genuine refresh cookie. So no text from a client can get into a line, and nobody
+ * can forge one. Keep it that way: no parameter of type String, and never a password, a token, a hash of
+ * one or an e-mail address. The lines are personal data all the same: a client address next to a user id.
  *
  * <p>Never throws: a log that fails must not change an answer or undo anything. To be called after the
  * commit.
@@ -42,12 +46,18 @@ public class SecurityLog {
   static final String LOGGER = "security-events";
 
   /**
-   * Clients counted separately, for each event: a flood of one event cannot hide the clients of another.
-   * Without a bound, somebody with many addresses could fill the memory and the log.
+   * Counters of each {@link Group}. Bounds the memory and the lines per minute; that matters more than
+   * the details of very many clients in the same minute.
    */
-  static final int MAX_COUNTERS = 100;
+  static final int MAX_COUNTERS = 50;
 
-  /** Unknown, does not apply, or all clients beyond {@link #MAX_COUNTERS}. */
+  /**
+   * Of these, how many one user and one IPv6 /48 can have in detail: enough for a few devices, and most
+   * places stay free for others. The rest is added up, see {@link Counter#wider}.
+   */
+  static final int MAX_SHARE = 5;
+
+  /** Unknown, does not apply, or all that found no place in {@link #MAX_COUNTERS}. */
   private static final String NONE = "-";
 
   private static final Logger EVENTS = LoggerFactory.getLogger(LOGGER);
@@ -70,15 +80,57 @@ public class SecurityLog {
     /** The budget of wrong passwords over all addresses is used up: looks like guessing across accounts. */
     WRONG_PASSWORD_LIMIT,
 
+    /** The password was right, but the account changed during the sign-in. The client gets the answer of BUSY. */
+    ACCOUNT_CHANGED,
+
     BUSY, ERROR, SIGN_UP_CLOSED, ALL_SESSIONS_ENDED, EXPIRED, INVALID, MISSING, SESSION_OVER
   }
 
-  private record Counter(Reason reason, String client) {
+  /** Has places of its own. Events with and without a known user are apart, also if the reason is the same. */
+  private record Group(Event event, Reason reason, boolean userKnown) {
+  }
+
+  private record Counter(Long user, Long session, String client) {
+
+    static final Counter COMMON = new Counter(null, null, NONE);
+
+    /** The user as a whole, and the /48 as a whole; the more useful one first. */
+    List<Counter> wider() {
+      String network = ClientAddress.networkOf(client);
+      return Stream.of(user == null ? null : new Counter(user, null, NONE),
+          network == null ? null : new Counter(null, null, network)).filter(Objects::nonNull).toList();
+    }
+  }
+
+  /** The counters of one group. */
+  private static final class Counts {
+
+    final Map<Counter, Long> counters = new LinkedHashMap<>();
+    /** How many counters in detail belong to a user or a /48. */
+    private final Map<Counter, Integer> shares = new HashMap<>();
+
+    void add(Counter counter) {
+      counters.merge(placeFor(counter), 1L, Long::sum);
+    }
+
+    /** The common counter comes on top, but only if nothing else is left: it never takes a place. */
+    private Counter placeFor(Counter counter) {
+      if (counters.containsKey(counter)) {
+        return counter;
+      }
+      boolean free = counters.size() < MAX_COUNTERS;
+      var wider = counter.wider();
+      if (free && wider.stream().allMatch(whole -> shares.getOrDefault(whole, 0) < MAX_SHARE)) {
+        wider.forEach(whole -> shares.merge(whole, 1, Integer::sum));
+        return counter;
+      }
+      return wider.stream().findFirst().filter(whole -> free || counters.containsKey(whole)).orElse(Counter.COMMON);
+    }
   }
 
   private final Clock clock;
   private final ThrottledWarning failed = new ThrottledWarning(log, "A security event was not logged");
-  private Map<Event, Map<Counter, Long>> counts = new EnumMap<>(Event.class);
+  private Map<Group, Counts> counts = new LinkedHashMap<>();
 
   /** User and session are null if they are not known without asking the database. */
   public void success(Event event, Long user, Long session, HttpServletRequest request) {
@@ -90,12 +142,17 @@ public class SecurityLog {
     guarded(() -> write(event, reason, user, session, clientOf(request), 1));
   }
 
-  /**
-   * For a failure that anybody can cause in large numbers, without an account or a genuine token: one line
-   * per minute for each client and reason, with the number.
-   */
+  /** For a failure that can come in large numbers: one line per minute for each client, with the number. */
   public void count(Event event, Reason reason, HttpServletRequest request) {
-    guarded(() -> add(event, new Counter(reason, clientOf(request))));
+    count(event, reason, null, null, request);
+  }
+
+  /**
+   * The same for each user, session and client; user and session are null if they are not known. Only with
+   * ids from a token whose signature was checked or from the database, never from what the client wrote.
+   */
+  public void count(Event event, Reason reason, Long user, Long session, HttpServletRequest request) {
+    guarded(() -> add(new Group(event, reason, user != null), new Counter(user, session, clientOf(request))));
   }
 
   /** Published in the thread of the request (TokenServiceImpl), after the sessions were ended. */
@@ -116,20 +173,17 @@ public class SecurityLog {
   @PreDestroy
   public void writeCounts() {
     // Taken before anything is written: a line that fails is lost, but no other one is, and none comes twice.
-    takeCounts().forEach((event, counters) -> counters.forEach((counter, count) ->
-        guarded(() -> write(event, counter.reason(), null, null, counter.client(), count))));
+    takeCounts().forEach((group, taken) -> taken.counters.forEach((counter, count) ->
+        guarded(() -> write(group.event(), group.reason(), counter.user(), counter.session(), counter.client(), count))));
   }
 
-  private synchronized void add(Event event, Counter counter) {
-    var counters = counts.computeIfAbsent(event, _ -> new LinkedHashMap<>());
-    // The common counters come on top, but only once the others are full: they never take a place.
-    boolean separately = counters.size() < MAX_COUNTERS || counters.containsKey(counter);
-    counters.merge(separately ? counter : new Counter(counter.reason(), NONE), 1L, Long::sum);
+  private synchronized void add(Group group, Counter counter) {
+    counts.computeIfAbsent(group, _ -> new Counts()).add(counter);
   }
 
-  private synchronized Map<Event, Map<Counter, Long>> takeCounts() {
+  private synchronized Map<Group, Counts> takeCounts() {
     var taken = counts;
-    counts = new EnumMap<>(Event.class);
+    counts = new LinkedHashMap<>();
     return taken;
   }
 

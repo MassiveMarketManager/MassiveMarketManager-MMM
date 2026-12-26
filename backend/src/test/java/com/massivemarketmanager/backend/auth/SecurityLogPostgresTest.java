@@ -170,14 +170,15 @@ class SecurityLogPostgresTest extends PostgresTestDatabase {
     assertThat(lines.withoutTime()).containsExactly(
         line("REGISTRATION", "-", user, "-"),
         line("EMAIL_VERIFICATION", "-", user, "-"),
-        line("SIGN_IN", "INVALID_CREDENTIALS", user, "-"),
         line("SIGN_IN", "-", user, firstSession),
         line("TOKEN_REFRESH", "-", user, firstSession),
         line("TOKEN_REUSED", "ALL_SESSIONS_ENDED", user, firstSession),
-        line("TOKEN_REFRESH", "INVALID_REFRESH_TOKEN", user, firstSession),
         line("SIGN_IN", "-", user, secondSession),
         line("SIGN_OUT", "-", user, secondSession),
-        line("ACCESS_TOKEN_REJECTED", "SESSION_OVER", "-", "-"));
+        // Counted, so written at the end.
+        line("SIGN_IN", "INVALID_CREDENTIALS", user, "-"),
+        line("TOKEN_REFRESH", "INVALID_REFRESH_TOKEN", user, firstSession),
+        line("ACCESS_TOKEN_REJECTED", "SESSION_OVER", user, firstSession));
     assertThat(output.getAll()).contains("security-events").doesNotContain(secrets.toArray(String[]::new));
   }
 }

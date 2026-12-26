@@ -49,7 +49,7 @@ public final class ClientAddress {
    * The /48 an IPv6 client belongs to, else null. One customer can have a whole /48, that is 65,536
    * clients, so the network has limits of its own.
    */
-  static String networkOf(String client) {
+  public static String networkOf(String client) {
     return client.startsWith(CLIENT_V6) ? NETWORK_V6 + client.substring(CLIENT_V6.length(), CLIENT_V6.length() + 12) : null;
   }
 

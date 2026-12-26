@@ -1,6 +1,6 @@
 # Security events
 
-The application writes security events to its log, with the logger `security-events` and the level INFO. Each event is one line. Other tools read these lines, so treat the format as an interface: change this page together with `SecurityLog`.
+The application writes security events to its log, with the logger `security-events` and the level INFO. `application.properties` sets this level for the logger itself, so a general one such as `LOGGING_LEVEL_ROOT=WARN` does not switch the events off. `LOGGING_THRESHOLD_CONSOLE` does: it filters the whole output, so do not set it above INFO. Most events are one line each; some are counted, see below. Other tools read these lines, so treat the format as an interface: change this page together with `SecurityLog`.
 
 ```
 at=2026-12-25T15:40:00Z event=SIGN_IN outcome=FAILURE reason=INVALID_CREDENTIALS user=17 session=- client=203.0.113.7 count=1
@@ -14,49 +14,65 @@ Every line has all fields, always in this order. `-` means unknown or not applic
 
 | Field | Meaning |
 |---|---|
-| `at` | when the line was written, in UTC and whole seconds |
+| `at` | when the line was written, in UTC and whole seconds. For a counted event this is not the time of the event, which was up to a minute earlier |
 | `event` | see below |
 | `outcome` | `SUCCESS` or `FAILURE` |
 | `reason` | why it failed, `-` for a success |
 | `user` | id of the account, if it was known without an extra database query |
 | `session` | id of the session |
-| `client` | IPv4 address, or `v6/64:` and the first 16 hex digits of an IPv6 address, or `unknown` if there was no public address |
+| `client` | IPv4 address, or `v6/64:` and the first 16 hex digits of an IPv6 address, or `unknown` if there was no public address. Only in counted events also `v6/48:` and the first 12 hex digits, or `-` |
 | `count` | how many events the line stands for, 1 except for counted events |
 
 A line never contains a password, a token, a hash of one, an e-mail address or any other text from the client.
+
+The lines are personal data all the same: they connect a client address and a time with the id of an account. Store, share and delete them accordingly.
 
 ## Events
 
 | Event | Reasons |
 |---|---|
-| `REGISTRATION` | `ERROR` (the client still gets the usual answer), `SIGN_UP_CLOSED` (the overall limit is used up) |
-| `EMAIL_VERIFICATION` | `INVALID_LINK`, `INVALID_LINK_OR_EMAIL`, `LINK_EXPIRED`, `ALREADY_CONFIRMED`, `PASSWORD_COMPROMISED`, `BUSY` |
-| `SIGN_IN` | `INVALID_CREDENTIALS`, `ACCOUNT_BLOCKED`, `ACCOUNT_DELETED`, `BUSY`; counted: `SIGN_IN_PAUSED`, `WRONG_PASSWORD_LIMIT` |
-| `TOKEN_REFRESH` | `INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_ALREADY_EXCHANGED`, `INVALID_INACTIVITY` |
+| `REGISTRATION` | `ERROR` (the client still gets the usual answer); counted: `SIGN_UP_CLOSED` (the overall limit is used up) |
+| `EMAIL_VERIFICATION` | `INVALID_LINK`, `INVALID_LINK_OR_EMAIL`, `LINK_EXPIRED`, `ALREADY_CONFIRMED`, `PASSWORD_COMPROMISED`, `BUSY`; counted: `INVALID_LINK` of an unknown link |
+| `SIGN_IN` | `ACCOUNT_BLOCKED`, `ACCOUNT_DELETED`, `ACCOUNT_CHANGED`; counted: `INVALID_CREDENTIALS`, `BUSY`, `SIGN_IN_PAUSED`, `WRONG_PASSWORD_LIMIT` |
+| `TOKEN_REFRESH` | counted: `INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_ALREADY_EXCHANGED`, `INVALID_INACTIVITY` |
 | `TOKEN_REUSED` | `ALL_SESSIONS_ENDED` |
 | `SIGN_OUT` | none, only successes are logged |
 | `ACCESS_TOKEN_REJECTED` (counted) | `EXPIRED`, `INVALID`, `SESSION_OVER` (also if the account is blocked or deleted) |
 | `CSRF_REFUSED` (counted) | `MISSING` (no usable CSRF cookie), `INVALID` (the header does not match the cookie) |
 
 - `REGISTRATION` with `SUCCESS` means that the request was accepted. It does not say whether the address was new.
-- `BUSY` means that the server could not check or hash a password at that moment. `SIGN_IN` also has it if the password was right but the account changed during the sign-in, for example because of a new password. The user is always `-`.
+- `REGISTRATION` does not appear at all while public sign-up is closed (`app.auth.public-sign-up`, the default). `SIGN_UP_CLOSED` is something else: public sign-up is open, but its overall limit is used up.
+- `BUSY` means that the server could not check or hash a password at that moment. The user is always `-`.
+- `ACCOUNT_CHANGED` means that the password was right but the account changed during the sign-in, for example because of a new password. The client gets the same answer as for `BUSY`.
 - `SIGN_IN_PAUSED` means that this client has to wait before it can try the same e-mail address again, because of wrong passwords. `WRONG_PASSWORD_LIMIT` means that the budget of wrong passwords for all addresses together is used up. This client did not always send them itself: an IPv6 network (/48) also has a common budget, which neighbours can use up. Successful sign-ins can use it up too, because each account gets only a limited number of attempts back. For both reasons no password was checked, so even the right one is refused, and the answer does not name the reason.
-- A refresh token that is used again gives two lines, `TOKEN_REUSED` and `TOKEN_REFRESH` with `INVALID_REFRESH_TOKEN`.
+- A refresh token that is used again gives two lines: `TOKEN_REUSED` at once, and `TOKEN_REFRESH` with `INVALID_REFRESH_TOKEN`, which is counted and follows within a minute.
 - `OTHER` is a reason that has no name yet. If you see it, add the name to `SecurityLog`.
 
 ## Counted events
 
-Anybody can cause these events in large numbers, without an account or a genuine token. So there is one line per minute for each client and reason, with the number in `count`. `user` and `session` are always `-`. These five kinds are counted:
+These events can come in large numbers. So there is one line per minute for each client and reason, with the number in `count`:
 
 - `ACCESS_TOKEN_REJECTED`, all reasons
 - `CSRF_REFUSED`, all reasons
-- `SIGN_IN` with `SIGN_IN_PAUSED` or `WRONG_PASSWORD_LIMIT`
-- `TOKEN_REFRESH` with `INVALID_REFRESH_TOKEN`, if the request had no genuine refresh cookie
+- `SIGN_IN` with `INVALID_CREDENTIALS`, `BUSY`, `SIGN_IN_PAUSED` or `WRONG_PASSWORD_LIMIT`
+- `REGISTRATION` with `SIGN_UP_CLOSED`
+- `TOKEN_REFRESH`, all failures
 - `EMAIL_VERIFICATION` with `INVALID_LINK`, if the link is unknown
 
-With a genuine refresh cookie or a known link, the last two are single lines with the user. All other failures are single lines too.
+`user` and `session` are `-`, with these exceptions:
 
-At most 100 combinations of client and reason are counted separately for each event. The rest is added up in one line per reason with `client=-`. The counts are also written when the application shuts down, but they are lost if it is killed.
+- `ACCESS_TOKEN_REJECTED` with `SESSION_OVER`, and `TOKEN_REFRESH` if the request had a genuine refresh cookie: one line for each user, session and client
+- `SIGN_IN` with `INVALID_CREDENTIALS`, if the address has an account: one line for each user and client
+
+All other failures are single lines, also `INVALID_LINK` of a known link.
+
+Each reason of each event has at most 50 lines a minute and one common line. If it occurs with and without a known user, it has them twice. Of the 50, one user and one IPv6 network (/48) can have 5 with all details. What goes beyond is added up:
+
+- with a known user, in one line for the user, with `session=-` and `client=-`
+- otherwise, in one line for the network, with `client=v6/48:...`
+- if the 50 lines are used up, in the common line, with `-` for all three
+
+So the sum of all `count` is always the number of events. The counts are also written when the application shuts down, but they are lost if it is killed.
 
 ## For alarms
 
@@ -65,7 +81,7 @@ At most 100 combinations of client and reason are counted separately for each ev
 - `TOKEN_REUSED` can mean a stolen token. It can also be a browser that never received the answer to its last refresh.
 - `REFRESH_TOKEN_ALREADY_EXCHANGED` is usually harmless: a page asked twice within a few seconds.
 - `ACCESS_TOKEN_REJECTED` with `EXPIRED` is normal: it also happens when a page was left open.
-- `client=-` in a counted event means that very many clients caused it in the same minute. They can all belong to one IPv6 network with many addresses.
+- `client=-` in a counted event without a user means that very many clients caused it in the same minute. With a user, it stands for further sessions or clients of this user; for `INVALID_CREDENTIALS`, for further clients that tried this account.
 
 ## Not logged
 
