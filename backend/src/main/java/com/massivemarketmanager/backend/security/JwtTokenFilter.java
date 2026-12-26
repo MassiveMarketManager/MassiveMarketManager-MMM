@@ -2,6 +2,8 @@ package com.massivemarketmanager.backend.security;
 
 import com.massivemarketmanager.backend.auth.AccessTokens;
 import com.massivemarketmanager.backend.auth.TokenService;
+import com.massivemarketmanager.backend.security.SecurityLog.Event;
+import com.massivemarketmanager.backend.security.SecurityLog.Reason;
 import com.massivemarketmanager.backend.user.CurrentUser;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -25,6 +27,7 @@ public class JwtTokenFilter extends OncePerRequestFilter {
 
     private final AccessTokens accessTokens;
     private final TokenService tokenService;
+    private final SecurityLog securityLog;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -34,11 +37,23 @@ public class JwtTokenFilter extends OncePerRequestFilter {
         // Validated and read in one step: a token that expires in between cannot cause an error.
         // Only live sessions of active accounts: after a sign-out, or when the account is blocked or
         // deleted, a token must stop working at once, not when it expires.
-        CurrentUser user = accessTokens.subjectOf(request)
-                .flatMap(tokenService::findSignedIn)
-                .orElse(null);
+        AccessTokens.Checked token = accessTokens.check(request);
+        CurrentUser user = token instanceof AccessTokens.Subject subject
+                ? tokenService.findSignedIn(subject).orElse(null)
+                : null;
 
         if (user == null) {
+            // Only here: RequestLimitFilter has read the same token before, and each request counts once.
+            switch (token) {
+                case AccessTokens.Refused.NONE_SENT -> { /* nothing was rejected */ }
+                case AccessTokens.Refused.EXPIRED ->
+                        securityLog.count(Event.ACCESS_TOKEN_REJECTED, Reason.EXPIRED, request);
+                case AccessTokens.Refused.INVALID ->
+                        securityLog.count(Event.ACCESS_TOKEN_REJECTED, Reason.INVALID, request);
+                case AccessTokens.Subject over -> // the signature was valid, so both ids are ours
+                        securityLog.count(Event.ACCESS_TOKEN_REJECTED, Reason.SESSION_OVER, over.userId(),
+                                over.sessionId(), request);
+            }
             filterChain.doFilter(request, response);
             return;
         }

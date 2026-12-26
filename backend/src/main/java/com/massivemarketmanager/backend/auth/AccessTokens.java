@@ -2,6 +2,7 @@ package com.massivemarketmanager.backend.auth;
 
 import com.massivemarketmanager.backend.config.Secrets;
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.UnsupportedJwtException;
@@ -44,8 +45,20 @@ public class AccessTokens {
   private final Clock clock;
   private final JwtParser parser;
 
+  /** What came with a request: a {@link Subject} or the reason why there is none. */
+  public sealed interface Checked {
+  }
+
   /** Whom an access token was issued to, and for which session. */
-  public record Subject(long userId, long sessionId) {
+  public record Subject(long userId, long sessionId) implements Checked {
+  }
+
+  public enum Refused implements Checked {
+    /** No access token was sent, so nothing was refused. */
+    NONE_SENT,
+    /** Genuine, but too old. */
+    EXPIRED,
+    INVALID
   }
 
   /** Checks the secret at startup, before any request is served, instead of on the first token. */
@@ -91,35 +104,41 @@ public class AccessTokens {
   }
 
   /**
-   * User and session of the request's access token, see {@link #subject}. The one place that reads the
-   * header: the limit must count for the same account the request is then served for.
+   * User and session of the request's access token, see {@link #check(String)}. The one place that reads
+   * the header: the limit must count for the same account the request is then served for.
    */
-  public Optional<Subject> subjectOf(HttpServletRequest request) {
+  public Checked check(HttpServletRequest request) {
     String header = request.getHeader(HttpHeaders.AUTHORIZATION);
     return header == null || !header.startsWith(BEARER_PREFIX)
-        ? Optional.empty()
-        : subject(header.substring(BEARER_PREFIX.length()));
+        ? Refused.NONE_SENT
+        : check(header.substring(BEARER_PREFIX.length()));
   }
 
   public Optional<Long> userIdOf(HttpServletRequest request) {
-    return subjectOf(request).map(Subject::userId);
+    return check(request) instanceof Subject subject ? Optional.of(subject.userId()) : Optional.empty();
+  }
+
+  /** Empty for any token that is refused, see {@link #check(String)}. */
+  Optional<Subject> subject(String token) {
+    return check(token) instanceof Subject subject ? Optional.of(subject) : Optional.empty();
   }
 
   /**
    * Validates an access token once (signature, expiry, issuer, audience) and returns whom it was issued
-   * to; empty for any invalid, expired or malformed token and for one without a session. Never throws
+   * to; refused is any invalid, expired or malformed token and one without a session. Never throws
    * for bad input. Whether the session is still live, only the database knows (JwtTokenFilter).
    */
-  Optional<Subject> subject(String token) {
+  private Checked check(String token) {
     if (token.length() > MAX_LENGTH) {
-      return Optional.empty();
+      return Refused.INVALID;
     }
     try {
       Claims claims = parse(token);
-      return Optional.of(new Subject(Long.parseLong(claims.getSubject()),
-          Long.parseLong(claims.get(SESSION, String.class))));
+      return new Subject(Long.parseLong(claims.getSubject()), Long.parseLong(claims.get(SESSION, String.class)));
+    } catch (ExpiredJwtException e) { // thrown only after the signature was checked (AccessTokensTest)
+      return Refused.EXPIRED;
     } catch (RuntimeException e) { // so wide: jjwt throws undocumented types for untrusted input, before any limit counts
-      return Optional.empty();
+      return Refused.INVALID;
     }
   }
 

@@ -22,7 +22,8 @@ public interface TokenService {
    * @param sessionEndsAt when the session ends, whatever happens
    * @param maxInactivity after which it ends earlier
    */
-  record Tokens(AccessToken access, String refreshToken, Instant sessionEndsAt, Duration maxInactivity, User user) {
+  record Tokens(AccessToken access, String refreshToken, Instant sessionEndsAt, Duration maxInactivity, User user,
+      long sessionId) {
     /** Never prints the tokens. */
     @Override
     public String toString() {
@@ -59,8 +60,10 @@ public interface TokenService {
    * has been inactive for too long: a sign-out that could not reach the server is finished later, and
    * must still end the sessions on other devices. Does nothing if the token is unknown, or if its session
    * was ended or its maximum lifetime is over.
+   *
+   * @return the user if sessions were ended
    */
-  void signOut(String refreshToken);
+  Optional<Long> signOut(String refreshToken);
 
   /**
    * Ends all sessions of a user; their access tokens are refused at once. Runs only inside the caller's

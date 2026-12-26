@@ -105,7 +105,7 @@ class LimitWebTest {
   @BeforeEach
   void everybodySignsIn() throws Exception {
     when(authService.signIn(any(), any(), any())).thenReturn(
-        new AuthService.SignIn(REFRESHED.tokens(), List.of(), devices.cookie(OWNER)));
+        new AuthService.SignIn(REFRESHED.tokens(), List.of(), devices.cookie(OWNER), OWNER.getId(), SESSION));
     when(authService.refresh(any(), anyLong(), any())).thenReturn(REFRESHED);
     when(verificationService.verify(any(), any(), any())).thenReturn(OWNER);
     for (User user : List.of(OWNER, NEIGHBOUR)) {

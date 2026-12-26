@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 import static com.massivemarketmanager.backend.user.AccountStatus.*;
 
@@ -69,20 +70,24 @@ public class AuthService {
    * lock that is tried, not waited for: if another sign-up of the address holds it, this one does
    * nothing (that one does the work). No request queues up, and a race causes no database error,
    * so the address never reaches the application or database logs.
+   *
+   * @return the account of the address if it was looked up or created; only for the log of security
+   *     events, never for the answer
    */
-  public void register(@Valid SignUpRequestDto request) {
+  public Optional<Long> register(@Valid SignUpRequestDto request) {
     final String email = EmailAddresses.normalize(request.email());
     try {
-      transactions.executeWithoutResult(status -> registerInTransaction(email));
+      return Optional.ofNullable(transactions.execute(status -> registerInTransaction(email)));
     } catch (DuplicateEmail _) {
       // Only if a row for the address was created outside sign-up meanwhile. Rolled back, nothing
       // is sent for this request.
+      return Optional.empty();
     }
   }
 
-  private void registerInTransaction(String email) {
+  private Long registerInTransaction(String email) {
     if (!userRepository.tryLockSignUp(email)) {
-      return; // another sign-up of this address is running
+      return null; // another sign-up of this address is running
     }
     // Waits only for a short confirmation transaction holding the row (VerificationService).
     var existing = userRepository.findByEmailForUpdate(email);
@@ -101,7 +106,7 @@ public class AuthService {
         throw e;
       }
       verificationService.issueLink(user);
-      return;
+      return user.getId();
     }
 
     var user = existing.get();
@@ -117,6 +122,7 @@ public class AuthService {
       }
       case BLOCKED, DELETED -> { /* nothing, and nothing visible */ }
     }
+    return user.getId();
   }
 
   /** SQLState 23505: unique_violation (PostgreSQL and the SQL standard). */
@@ -140,7 +146,8 @@ public class AuthService {
    * @param session the {@link SessionCookies}
    * @param device  the new {@link KnownDevices} cookie
    */
-  public record SignIn(AuthResponseDto tokens, List<ResponseCookie> session, ResponseCookie device) {
+  public record SignIn(AuthResponseDto tokens, List<ResponseCookie> session, ResponseCookie device, long userId,
+      long sessionId) {
     @Override
     public String toString() {
       return "SignIn[<redacted>]";
@@ -191,15 +198,15 @@ public class AuthService {
       throw e;
     }
     if (!passwordMatches || hashToCheck == dummyHash) {
-      throw new AuthException("INVALID_CREDENTIALS");
+      throw new AccountAuthException("INVALID_CREDENTIALS", userOpt.map(User::getId).orElse(null));
     }
 
     var user = userOpt.get();
     attempt.succeeded(user.getId());
 
-    if (user.getAccountStatus() == BLOCKED)     throw new AuthException("ACCOUNT_BLOCKED");
+    if (user.getAccountStatus() == BLOCKED)     throw new AccountAuthException("ACCOUNT_BLOCKED", user.getId());
     // TODO: add processing logic if profile is safe-deleted
-    if (user.getAccountStatus() == DELETED)     throw new AuthException("ACCOUNT_DELETED");
+    if (user.getAccountStatus() == DELETED)     throw new AccountAuthException("ACCOUNT_DELETED", user.getId());
 
     if (passwordEncoder.upgradeEncoding(user.getPasswordHash())) {
       upgradeHash(user, rawPassword);
@@ -207,8 +214,9 @@ public class AuthService {
 
     // Empty if the account has changed since the password was checked: a new password, blocked, or
     // another sign-in has just upgraded the hash. Not a wrong password; the next try gets the exact answer.
-    var tokens = tokenService.startSession(user).orElseThrow(PasswordHashingBusyException::new);
-    return new SignIn(response(tokens), cookies(tokens, SecureTokens.generate()), knownDevices.cookie(user));
+    var tokens = tokenService.startSession(user).orElseThrow(() -> new AccountChangedException(user.getId()));
+    return new SignIn(response(tokens), cookies(tokens, SecureTokens.generate()), knownDevices.cookie(user),
+        user.getId(), tokens.sessionId());
   }
 
   /**
@@ -244,9 +252,11 @@ public class AuthService {
   /**
    * Ends all sessions of the user, see {@link TokenService#signOut}. Deliberately silent when there is
    * nothing to end, so signing out twice is not an error.
+   *
+   * @return the user if sessions were ended
    */
-  public void logout(String refreshToken) {
-    tokenService.signOut(refreshToken);
+  public Optional<Long> logout(String refreshToken) {
+    return tokenService.signOut(refreshToken);
   }
 
   private AuthResponseDto response(TokenService.Tokens tokens) {

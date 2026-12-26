@@ -190,11 +190,11 @@ public class VerificationService {
       return null;
     });
     if (addressProblem != null) {
-      throw addressProblem;
+      throw new AccountAuthException(addressProblem.getMessage(), userId);
     }
 
     if (blocklist.contains(rawPassword, address)) {
-      throw new AuthException("PASSWORD_COMPROMISED");
+      throw new AccountAuthException("PASSWORD_COMPROMISED", userId);
     }
     // Hashed before the lookup is counted: if the server is too busy (503) the attempt costs nothing.
     String passwordHash = passwordEncoder.encode(rawPassword);
@@ -206,10 +206,10 @@ public class VerificationService {
       return repo.reservePasswordLookup(tokenId, MAX_PASSWORD_LOOKUPS) == 1;
     }));
     if (!mayAsk) {
-      throw new AuthException("INVALID_LINK");
+      throw new AccountAuthException("INVALID_LINK", userId);
     }
     if (pwnedPasswords.contains(rawPassword)) {
-      throw new AuthException("PASSWORD_COMPROMISED");
+      throw new AccountAuthException("PASSWORD_COMPROMISED", userId);
     }
 
     var confirmed = new AtomicReference<User>();
@@ -233,7 +233,7 @@ public class VerificationService {
       return null;
     });
     if (failure != null) {
-      throw failure;
+      throw new AccountAuthException(failure.getMessage(), userId);
     }
     return confirmed.get();
   }
@@ -242,10 +242,10 @@ public class VerificationService {
     var t = repo.findByTokenHashWithUser(SecureTokens.sha256Hex(token == null ? "" : token)).orElse(null);
     AuthException problem = problemWith(t, t == null ? null : t.getUser(), clock.instant());
     if (problem != null) {
-      throw problem;
+      throw new AccountAuthException(problem.getMessage(), t == null ? null : t.getUser().getId());
     }
     if (hasNoLookupsLeft(t)) {
-      throw new AuthException("INVALID_LINK");
+      throw new AccountAuthException("INVALID_LINK", t.getUser().getId());
     }
     return t;
   }

@@ -310,7 +310,7 @@ class SignUpTransactionTest extends PostgresTestDatabase {
 
     when(tokenService.startSession(any())).thenReturn(Optional.of(
         new TokenService.Tokens(new TokenService.AccessToken("a", Instant.now()), "r", Instant.now(),
-            Duration.ofHours(1), null)));
+            Duration.ofHours(1), null, 10)));
 
     authService.signIn(new SignInRequestDto(email, password), "203.0.113.7", null);
 

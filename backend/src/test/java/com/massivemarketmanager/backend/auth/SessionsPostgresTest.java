@@ -18,6 +18,7 @@ import com.massivemarketmanager.backend.limits.Limiter;
 import com.massivemarketmanager.backend.limits.MutableClock;
 import com.massivemarketmanager.backend.limits.SignInGuard;
 import com.massivemarketmanager.backend.security.JwtTokenFilter;
+import com.massivemarketmanager.backend.security.SecurityLog;
 import com.massivemarketmanager.backend.user.AccountStatus;
 import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
@@ -187,7 +188,8 @@ class SessionsPostgresTest extends PostgresTestDatabase {
     var request = new MockHttpServletRequest("GET", "/api/users/me");
     request.addHeader("Authorization", "Bearer " + accessToken);
     try {
-      new JwtTokenFilter(accessTokens, service).doFilter(request, new MockHttpServletResponse(), new MockFilterChain());
+      new JwtTokenFilter(accessTokens, service, new SecurityLog(clock))
+          .doFilter(request, new MockHttpServletResponse(), new MockFilterChain());
       return SecurityContextHolder.getContext().getAuthentication() != null;
     } finally {
       SecurityContextHolder.clearContext();

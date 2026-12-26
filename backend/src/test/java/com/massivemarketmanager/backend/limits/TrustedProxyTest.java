@@ -2,6 +2,9 @@ package com.massivemarketmanager.backend.limits;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.massivemarketmanager.backend.config.TimeConfig;
+import com.massivemarketmanager.backend.security.SecurityLog;
+import com.massivemarketmanager.backend.security.SecurityLogLines;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -9,6 +12,8 @@ import java.net.http.HttpResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
 import org.springframework.boot.http.converter.autoconfigure.HttpMessageConvertersAutoConfiguration;
@@ -32,10 +37,17 @@ class TrustedProxyTest {
   @Configuration
   @ImportAutoConfiguration({PropertyPlaceholderAutoConfiguration.class, TomcatServletWebServerAutoConfiguration.class,
       DispatcherServletAutoConfiguration.class, WebMvcAutoConfiguration.class, HttpMessageConvertersAutoConfiguration.class})
-  @Import(App.Echo.class)
+  @Import({App.Echo.class, TimeConfig.class, SecurityLog.class})
   static class App {
     @RestController
     static class Echo {
+      @Autowired SecurityLog securityLog;
+
+      @GetMapping("/event")
+      void event(HttpServletRequest request) {
+        securityLog.success(SecurityLog.Event.SIGN_IN, 7L, 70L, request);
+      }
+
       @GetMapping("/who")
       String who(HttpServletRequest request) {
         return ClientAddress.of(request) + " via " + request.getServerName() + (request.getServerPort() == request.getLocalPort() ? "" : ":" + request.getServerPort());
@@ -44,8 +56,16 @@ class TrustedProxyTest {
   }
 
   private static String who(int port, String... headers) throws Exception {
+    return get(port, "/who", headers);
+  }
+
+  private static String signInLine(String client) {
+    return "event=SIGN_IN outcome=SUCCESS reason=- user=7 session=70 client=" + client + " count=1";
+  }
+
+  private static String get(int port, String path, String... headers) throws Exception {
     try (var client = HttpClient.newHttpClient()) {
-      var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/who"));
+      var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
       if (headers.length > 0) {
         request.headers(headers);
       }
@@ -59,6 +79,15 @@ class TrustedProxyTest {
       properties = "APP_TRUSTED_PROXY=127.0.0.1/32")
   class FromTheProxy {
     @LocalServerPort int port;
+    @RegisterExtension final SecurityLogLines lines = new SecurityLogLines();
+
+    /** #171: also here only what the proxy itself has added. */
+    @Test
+    void theLogOfSecurityEventsNamesTheReportedAddress() throws Exception {
+      get(port, "/event", "X-Forwarded-For", "198.51.100.1, 203.0.113.7");
+
+      assertThat(lines.withoutTime()).containsExactly(signInLine("203.0.113.7"));
+    }
 
     @Test
     void theReportedAddressCounts() throws Exception {
@@ -95,6 +124,14 @@ class TrustedProxyTest {
       properties = "APP_TRUSTED_PROXY=10.231.7.1/32")
   class FromAnyoneElse {
     @LocalServerPort int port;
+    @RegisterExtension final SecurityLogLines lines = new SecurityLogLines();
+
+    @Test
+    void nobodyCanPutAnotherAddressIntoTheLogOfSecurityEvents() throws Exception {
+      get(port, "/event", "X-Forwarded-For", "203.0.113.7", "X-Real-IP", "203.0.113.7", "Forwarded", "for=203.0.113.7");
+
+      assertThat(lines.withoutTime()).containsExactly(signInLine("unknown"));
+    }
 
     @Test
     void theHeaderIsIgnored() throws Exception {
