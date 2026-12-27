@@ -37,4 +37,6 @@ Never put the token into the URL of a request, because URLs end up in access log
 
 - The command only puts the mail into a queue, and the application sends it. If the mail server does not accept it, the application tries again for about an hour and a half.
 - After the last attempt the invitation is void. Only the application log says so, with the text "Gave up sending an auth e-mail" and without the address. In this case invite again.
-- If the log says nothing, the mail server has accepted the mail. Check the address and the mail provider.
+- A failed attempt is logged with the text "Sending an auth e-mail failed". If several mails fail shortly after each other, not every one gets a line of its own, for both texts. The next line with the same text says how many were left out.
+- If the log says nothing, you cannot conclude that the mail was sent. The application does not log a mail that the mail server accepted. It does not log either that it dropped a mail because the invitation was revoked, had expired in the queue, or the account was no longer waiting for its confirmation.
+- In this case check that the application is running, then the address, the spam folder and the log of the mail provider. If the provider does not know the mail after two hours, invite again. If the command says that there are already two valid invitations, revoke them first.

@@ -173,7 +173,9 @@ public class AuthController {
   /**
    * The two endpoints below are authenticated by the refresh cookie alone; an access token means
    * nothing here. They need the CSRF header (SecurityConfig). A refusal leaves the cookies as they are:
-   * after a 409 the browser already has the new ones, or is about to get them.
+   * after a 409 they can already be the new ones, from the answer to the request that exchanged the token.
+   * If that answer was lost, the browser still has the old token. Refreshing with it after
+   * {@link TokenServiceImpl#REPEAT_WINDOW} ends all sessions of the user, if its session is still live.
    *
    * @param cookie null if the cookie is missing, sent twice or not genuine, or if the path is spelled in
    *               another way: refused without asking the database

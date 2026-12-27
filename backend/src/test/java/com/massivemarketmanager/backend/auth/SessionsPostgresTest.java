@@ -125,6 +125,7 @@ class SessionsPostgresTest extends PostgresTestDatabase {
 
   @Autowired TokenServiceImpl service;
   @Autowired AccessTokens accessTokens;
+  @Autowired RefreshTokenSigner refreshTokenSigner;
   @Autowired AuthService authService;
   @Autowired VerificationService verificationService;
   @Autowired EmailVerificationTokenRepository links;
@@ -487,6 +488,8 @@ class SessionsPostgresTest extends PostgresTestDatabase {
     clock.advance(Duration.ofMinutes(5));
     assertThat(isLive(session)).as("inactive for too long").isFalse();
     assertThat(isAccepted(otherDevice.access().token())).as("control").isTrue();
+    // AuthController signs out only with a cookie that passes this; the service below does not ask.
+    assertThat(refreshTokenSigner.read(here.refreshToken())).as("genuine and not expired").isPresent();
 
     service.signOut(here.refreshToken());
 
@@ -506,6 +509,7 @@ class SessionsPostgresTest extends PostgresTestDatabase {
     var newer = signIn(user);
     var newSession = subject(newer);
     clock.advance(Duration.ofMinutes(5).plusSeconds(seconds));
+    assertThat(refreshTokenSigner.read(old.refreshToken())).as("signed only until the end of the session").isEmpty();
 
     service.signOut(old.refreshToken());
 

@@ -3,6 +3,8 @@ package com.massivemarketmanager.backend.exception;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.jspecify.annotations.NonNull;
+import org.springframework.beans.ConversionNotSupportedException;
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.MediaType;
 import org.springframework.web.ErrorResponse;
@@ -78,9 +80,18 @@ class JsonErrorConfig implements WebMvcConfigurer {
 
     @Override
     protected void logException(@NonNull Exception ex, @NonNull HttpServletRequest request) {
-      if (!(ex instanceof ErrorResponse answer && answer.getStatusCode().is4xxClientError())) {
+      if (!isErrorOfTheClient(ex)) {
         super.logException(ex, request);
       }
+    }
+
+    private static boolean isErrorOfTheClient(Exception ex) {
+      if (ex instanceof ErrorResponse answer) {
+        return answer.getStatusCode().is4xxClientError();
+      }
+      // Not an ErrorResponse, although Spring answers it with 400, and its message can quote the request. The
+      // subclass is a missing converter, a mistake of ours: Spring answers it with 500.
+      return ex instanceof TypeMismatchException && !(ex instanceof ConversionNotSupportedException);
     }
   }
 }

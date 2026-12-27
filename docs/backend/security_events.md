@@ -10,7 +10,7 @@ In the output, the usual prefix of the application log (time, level, thread, log
 
 ## Fields
 
-Every line has all fields, always in this order. `-` means unknown or not applicable.
+Every line has all fields, always in this order. `-` means unknown or not applicable, in a counted event also that the line leaves this detail out ([Counted events](#counted-events)).
 
 | Field | Meaning |
 |---|---|
@@ -66,13 +66,15 @@ These events can come in large numbers. So there is one line per minute for each
 
 All other failures are single lines, also `INVALID_LINK` of a known link.
 
-Each reason of each event has at most 50 lines a minute and one common line. If it occurs with and without a known user, it has them twice. Of the 50, one user and one IPv6 network (/48) can have 5 with all details. What goes beyond is added up:
+Each reason of each event has at most 100 lines a minute and one common line. If it occurs with and without a known user, it has them twice. Of the 100, one user and one IPv6 network (/48) can have 5 with all details. What goes beyond is added up:
 
 - with a known user, in one line for the user, with `session=-` and `client=-`
 - otherwise, in one line for the network, with `client=v6/48:...`
-- if the 50 lines are used up, in the common line, with `-` for all three
+- if the 100 lines are used up and there is no such line yet, in the common line, with `-` for all three, even if the user is known
 
-So the sum of all `count` is always the number of events. The counts are also written when the application shuts down, but they are lost if it is killed.
+So every event is in exactly one `count`, unless counts are lost. The counts are also written when the application shuts down normally. The counts since the last lines are lost if the process ends in another way: if it is killed, runs out of memory or ends itself with [exit code 70](local_setup.md#exit-code-70-of-the-backend). A line that cannot be written is lost too. The ordinary log can then say "A security event was not logged", but it does not always do so: if it says nothing, lines can be lost all the same.
+
+Counted lines are written up to a minute after the events, all others at once. So the order of the lines is not always the order of the events: the line of a successful sign-in can stand before the line of the wrong passwords that came before it.
 
 ## For alarms
 
@@ -81,7 +83,8 @@ So the sum of all `count` is always the number of events. The counts are also wr
 - `TOKEN_REUSED` can mean a stolen token. It can also be a browser that never received the answer to its last refresh.
 - `REFRESH_TOKEN_ALREADY_EXCHANGED` is usually harmless: a page asked twice within a few seconds.
 - `ACCESS_TOKEN_REJECTED` with `EXPIRED` is normal: it also happens when a page was left open.
-- `client=-` in a counted event without a user means that very many clients caused it in the same minute. With a user, it stands for further sessions or clients of this user; for `INVALID_CREDENTIALS`, for further clients that tried this account.
+- `client=-` with `user=-` is the common line of a counted event: there were too many different lines in that minute, so the details were left out. The user can have been known all the same.
+- `client=-` with a user stands for the events of this user that got no line with all details. Usually these are further sessions or clients; for `INVALID_CREDENTIALS`, further clients that tried this account.
 
 ## Not logged
 
