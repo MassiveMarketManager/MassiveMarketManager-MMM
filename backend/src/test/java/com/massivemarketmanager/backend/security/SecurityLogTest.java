@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.TreeSet;
@@ -237,6 +238,48 @@ class SecurityLogTest {
     assertThat(lines.withoutTime()).contains(overLine(0, 0, clientInOneNetwork(0), 1),
         overLine(SecurityLog.MAX_SHARE, "-", "-", 2), overLine(SecurityLog.MAX_SHARE + 1, "-", "-", 2));
     assertThat(sumOfCounts()).isEqualTo(2L * (SecurityLog.MAX_SHARE + 2));
+  }
+
+  /** Several accounts are tried at once: each one can still be found by its id. The numbers are fixed on purpose. */
+  @Test
+  void nineAccountsTriedFromSixAddressesEachKeepTheirIds() {
+    var expected = new ArrayList<String>();
+    for (long user = 1; user <= 9; user++) {
+      String line = "event=SIGN_IN outcome=FAILURE reason=INVALID_CREDENTIALS user=" + user + " session=- client=";
+      for (int i = 0; i < 6; i++) {
+        String client = address((int) user * 10 + i);
+        log.count(Event.SIGN_IN, Reason.INVALID_CREDENTIALS, user, null, from(client));
+        log.count(Event.SIGN_IN, Reason.INVALID_CREDENTIALS, user, null, from(client));
+        expected.add(line + (i < 5 ? client : "-") + " count=2");
+      }
+    }
+
+    log.writeCounts();
+
+    assertThat(expected).hasSize(54);
+    assertThat(lines.withoutTime()).containsExactlyInAnyOrderElementsOf(expected);
+  }
+
+  /** It has its place already, so its events are not mixed with those of others. */
+  @Test
+  void theLineOfAUserOrANetworkGoesOnCountingWhenAllPlacesAreUsedUp() {
+    for (int i = 0; i <= SecurityLog.MAX_SHARE; i++) { // the last one starts the line of the whole
+      over(7, i, address(i));
+      rejected(inOneNetwork(i));
+    }
+    for (int i = 0; i < SecurityLog.MAX_COUNTERS; i++) { // more than there are places left
+      over(100 + i, i, address(i));
+      rejected(address(i));
+    }
+
+    over(7, 70, "203.0.113.7");
+    rejected(inOneNetwork(70));
+    log.writeCounts();
+
+    int withoutPlace = SecurityLog.MAX_SHARE + 1;
+    assertThat(lines.withoutTime()).hasSize(2 * (SecurityLog.MAX_COUNTERS + 1))
+        .contains(overLine(7, "-", "-", 2), overLine("-", "-", "-", withoutPlace),
+            rejectedLine("v6/48:20010db80001", 2), rejectedLine("-", withoutPlace));
   }
 
   @Test
