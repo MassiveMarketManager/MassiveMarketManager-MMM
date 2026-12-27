@@ -1,6 +1,7 @@
 package com.massivemarketmanager.backend.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.INTEGER;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -416,6 +417,13 @@ class ComposeFileTest {
     assertThat(wrong).as("our JVM with a healthcheck, but without init: true").isEmpty();
   }
 
+  /** If HangWatchdog cannot cure a hang, it ends the process. That helps only if Docker starts it again. */
+  @Test
+  void theApplicationIsStartedAgainAfterAHang() {
+    assertThat(services().get("app").get("restart")).as("app.restart").isEqualTo("unless-stopped");
+    assertThat(services().get("app-dev").get("restart")).as("app-dev.restart").isEqualTo("on-failure:5");
+  }
+
   /** Otherwise connections that never log in occupy the processes of the database for a minute. */
   @Test
   void theDatabaseSoonClosesConnectionsWithoutLogin() {
@@ -540,6 +548,28 @@ class ComposeFileTest {
     // Options set here would replace those of the image or win over them.
     assertThat(entries()).filteredOn(e -> e.text().contains("CoredumpOnCrash")
         || withoutSpelling(e.name()).matches("JAVATOOLOPTIONS|(JDK)?JAVAOPTIONS")).isEmpty();
+  }
+
+  /** More carrier threads all the time take the CPU from the password hashing: far fewer sign-ins succeed (#318). */
+  @Test
+  void onlyHangWatchdogAddsCarrierThreads() throws IOException {
+    String runtime = String.join("\n", stagesThatRun().get("runtime"));
+
+    assertThat(runtime).doesNotContain("virtualThreadScheduler.parallelism");
+    // Exactly once: the JVM takes the last one.
+    var maximum = Pattern.compile("virtualThreadScheduler\\.maxPoolSize=(\\d{1,5})(?=[ \"])").matcher(runtime).results()
+        .map(m -> Integer.valueOf(m.group(1))).toList();
+    // At least what HangWatchdog adds. At most half: the rest is for all other threads and the healthcheck.
+    assertThat(maximum).as("maxPoolSize").singleElement().asInstanceOf(INTEGER)
+        .isBetween(64, PIDS_LIMITS.get("app") / 2);
+  }
+
+  /** From the jar that Maven builds, with the libraries inside, a hang while loading classes is more likely (#318). */
+  @Test
+  void theImageContainsTheExtractedJar() throws IOException {
+    assertThat(stagesThatRun().get("runtime")).filteredOn(l -> l.matches("(?i)\\s*(COPY|ADD)\\s.*"))
+        .containsExactly("COPY --from=build /app/extracted/lib/ /opt/app/lib/",
+            "COPY --from=build /app/extracted/app.jar /opt/app/app.jar");
   }
 
   @Test
