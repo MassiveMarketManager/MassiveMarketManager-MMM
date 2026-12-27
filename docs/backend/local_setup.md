@@ -53,6 +53,40 @@ If a container hits its memory limit, the kernel kills a process in it. For Post
 - The kernel kills one of the other processes: PostgreSQL logs `terminated by signal 9`, restarts its processes, and the container keeps running.
 - The kernel kills the main process: the container ends with exit code 137 and Docker starts it again.
 
+## Exit code 70 of the backend
+
+The backend watches itself. During a hang its virtual threads make no progress and it answers no requests. It then adds threads. If that does not help, or if it is the third hang in a short time, it ends itself with exit code 70, so that Docker starts it again. In production Docker does that every time. It restarts `app-dev` at most five times; after that, start it yourself.
+
+This is not a normal shutdown: requests that are still running are cut off, and the last counts of the [security events](security_events.md#counted-events) are lost.
+
+The backend writes about this in lines that begin with `HangWatchdog: `, without the usual prefix of the log:
+
+| Line | Meaning |
+|---|---|
+| `virtual threads make no progress. Carrier threads added.` | A hang has begun, and threads were added against it. |
+| `virtual threads make no progress again. The added carrier threads are still there.` | The next hang has begun before the added threads were removed. |
+| `virtual threads run again. The added carrier threads are removed.` | The hang is over. |
+| `virtual threads still make no progress. The process ends itself with exit code 70, ...` | The hang could not be ended. |
+| `virtual threads make no progress for the third time in a short time. The process ends itself with exit code 70, ...` | The hang comes back again and again. |
+| `the rehearsal at the start was not completed. ...` | The backend runs and is watched, but the watchdog could not try out all its steps at the start. In a hang it could get stuck itself. |
+| `an error of its own, it goes on: ...` | An error in the watchdog, which keeps watching. If the line comes at the start, it may be unable to add threads. Then it can only end the process. With `OutOfMemoryError` the application itself is affected too: it probably cannot start threads either. If that lasts, the backend ends itself with exit code 70. |
+
+After a restart `docker ps` no longer shows the exit code, and Docker does not keep it for long. You can still see how often Docker has restarted the container and when it last started (`mmm_backend_dev` in dev):
+
+```bash
+docker inspect -f '{{.RestartCount}} {{.State.StartedAt}}' mmm_backend
+```
+
+The line about the end can be missing if the output is blocked, and so can the lines before it. Then the log only shows that the application starts again without having shut down normally. It looks the same after exit code 137.
+
+What to do:
+
+- If the hang is over or the backend runs again, nothing is urgent. But a hang is a mistake in the application, so report the lines with their times: `docker logs -t mmm_backend` (`mmm_backend_dev` in dev). Send them to the maintainers directly, not in a public issue. Send only the lines of the watchdog, because the rest of the log contains personal data.
+- If it happens again and again, a restart does not solve it. Save the log before you update or remove the container, because Docker deletes it together with the container.
+- After a line with `OutOfMemoryError`, whenever it comes, look at the memory and the number of processes (`PIDS`) with `docker stats --no-stream mmm_backend`. If the line comes again, restart the backend and report it in the same way.
+- After a line about the rehearsal or another error at the start, restart the backend when it suits you. If the line comes again, report it in the same way.
+- After another error later on, no restart is needed. Report the line in the same way.
+
 ## Roles
 
 - The application connects as `DB_APP_USER`. This role can only work with data and cannot change the schema.

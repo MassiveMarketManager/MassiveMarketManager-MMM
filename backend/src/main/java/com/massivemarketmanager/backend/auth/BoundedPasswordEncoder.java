@@ -26,10 +26,10 @@ import org.springframework.security.crypto.password.PasswordEncoder;
  * thread and stop the rest of the API too). Whoever gets no slot in time gets a
  * {@link PasswordHashingBusyException}, whatever the address or password.
  *
- * <p>Requests run on virtual threads, which share as many carrier threads as there are cores.
- * Hashing never pauses, so on those threads it would keep every other request waiting (measured:
- * 4 s instead of 0.2 s). It runs on platform threads of its own; the operating system then divides
- * the CPU fairly.
+ * <p>Requests run on virtual threads, which share as many carrier threads as there are cores (more
+ * only during a hang, see HangWatchdog). Hashing never pauses, so on those threads it would keep every
+ * other request waiting (measured: 4 s instead of 0.2 s). It runs on platform threads of its own; the
+ * operating system then divides the CPU fairly.
  */
 @Slf4j
 public final class BoundedPasswordEncoder implements PasswordEncoder, AutoCloseable {

@@ -32,6 +32,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.ConversionNotSupportedException;
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration;
 import org.springframework.boot.http.converter.autoconfigure.HttpMessageConvertersAutoConfiguration;
@@ -276,6 +278,31 @@ class ErrorAnswersWebTest {
     assertErrorPage(send("GET", "/wrong-mapping", "text/html"), 500, "Internal Server Error");
 
     assertThat(output.getAll().substring(logged)).contains("WARN", "DefaultHandlerExceptionResolver", "MissingPathVariable");
+  }
+
+  /** Spring answers it, not GlobalExceptionHandler, and its warning would quote the value. */
+  @ParameterizedTest
+  @ValueSource(strings = {"application/json", "image/png", "text/html", "nonsense"})
+  void aValueOfTheWrongTypeIsNotLogged(String accept, CapturedOutput output) throws Exception {
+    String value = "value-of-the-request";
+    failure = new TypeMismatchException(value, Integer.class, new NumberFormatException(value));
+    int logged = output.getAll().length();
+
+    assertErrorPage(send("GET", "/fails", accept), 400, "Bad Request");
+
+    assertThat(output.getAll().substring(logged)).isEmpty();
+  }
+
+  /** A subclass of the one above, but no value of a client can cause it: a converter is missing. */
+  @Test
+  void aMissingConverterIsAnErrorOfTheServerAndLogged(CapturedOutput output) throws Exception {
+    failure = new ConversionNotSupportedException("value", Integer.class, new IllegalStateException("no converter"));
+    int logged = output.getAll().length();
+
+    assertErrorPage(send("GET", "/fails", "text/html"), 500, "Internal Server Error");
+
+    assertThat(output.getAll().substring(logged)).contains("WARN", "DefaultHandlerExceptionResolver",
+        "ConversionNotSupportedException");
   }
 
   /** Not after an error, but opened like a page. */

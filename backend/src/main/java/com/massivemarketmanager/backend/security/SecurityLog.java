@@ -49,7 +49,7 @@ public class SecurityLog {
    * Counters of each {@link Group}. Bounds the memory and the lines per minute; that matters more than
    * the details of very many clients in the same minute.
    */
-  static final int MAX_COUNTERS = 50;
+  static final int MAX_COUNTERS = 100;
 
   /**
    * Of these, how many one user and one IPv6 /48 can have in detail: enough for a few devices, and most

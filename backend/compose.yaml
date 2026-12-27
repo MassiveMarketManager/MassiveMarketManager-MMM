@@ -161,12 +161,16 @@ services:
     mem_limit: 1g
     memswap_limit: 1g
     ulimits: { core: 0 }
-    # Threads count. Measured under load: at most 79. With 512, extra processes used up the memory
-    # before they reached the limit, and the kernel killed the JVM.
+    # Threads count. Measured under load: at most 79. A hang adds about 60 (HangWatchdog), so about 140
+    # together. With 512, extra processes used up the memory before they reached the limit, and the
+    # kernel killed the JVM.
     pids_limit: 256
     # Java as process 1 does not collect orphaned processes. A healthcheck that times out can leave
     # one behind; while the database hangs they would add up to pids_limit.
     init: true
+    # HangWatchdog ends the process if it cannot cure a hang. Five attempts: a wrong setting does not
+    # restart for ever.
+    restart: on-failure:5
     depends_on:
       postgres: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
@@ -230,8 +234,9 @@ services:
     mem_limit: 1g
     memswap_limit: 1g
     ulimits: { core: 0 }
-    # Threads count. Measured under load: at most 79. With 512, extra processes used up the memory
-    # before they reached the limit, and the kernel killed the JVM.
+    # Threads count. Measured under load: at most 79. A hang adds about 60 (HangWatchdog), so about 140
+    # together. With 512, extra processes used up the memory before they reached the limit, and the
+    # kernel killed the JVM.
     pids_limit: 256
     # Java as process 1 does not collect orphaned processes. A healthcheck that times out can leave
     # one behind; while the database hangs they would add up to pids_limit.
