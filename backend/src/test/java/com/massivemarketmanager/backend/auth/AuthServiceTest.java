@@ -258,6 +258,32 @@ class AuthServiceTest {
     org.mockito.Mockito.verify(limiter).take(CLIENT, Limit.SIGN_IN);
   }
 
+  /** Only attempts that the cookie exempts count for it; the others have counted for their client. */
+  @Test
+  void aCookieForAnotherAddressOrAnOldPasswordKeepsItsAttempts() {
+    var owner = existing(AccountStatus.ACTIVE, "right password");
+    var cookie = devices.read(devices.cookie(owner).getValue());
+    String hash = owner.getPasswordHash();
+    for (int i = 1; i <= 25; i++) {
+      wrongPassword("other@example.com", "198.51.100." + i, cookie);
+      owner.setPasswordHash("a changed password");
+      wrongPassword(EMAIL, "198.51.100." + i, cookie);
+      owner.setPasswordHash(hash);
+    }
+
+    wrongPasswords(5); // CLIENT has to wait now, only the cookie still helps
+    for (int i = 0; i < 20; i++) {
+      wrongPassword(EMAIL, CLIENT, cookie);
+    }
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(EMAIL, "right password"), CLIENT, cookie))
+        .isInstanceOf(TooManyAttemptsException.class);
+  }
+
+  private void wrongPassword(String email, String client, KnownDevices.Device device) {
+    assertThatThrownBy(() -> service.signIn(new SignInRequestDto(email, "wrong password"), client, device))
+        .hasMessage("INVALID_CREDENTIALS");
+  }
+
   @Test
   void theRightPasswordStartsTheCountAgain() throws AuthException {
     existing(AccountStatus.ACTIVE, "right password");

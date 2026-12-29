@@ -247,6 +247,42 @@ class LimitWebTest {
     assertThat(send("203.0.113.1", "/api/auth/sign-in", SIGN_IN, device).getStatus()).isEqualTo(429); // its own limit
   }
 
+  /** Otherwise whoever has it could stop the owner's other devices, although it exempts from nothing any more. */
+  @Test
+  void aCookieWithTooManyWrongPasswordsLeavesTheLimitOfTheOtherDevicesAlone() throws Exception {
+    String usedUp = devices.issue(OWNER);
+    for (int i = 0; i < 20; i++) {
+      assertThat(limiter.tryTakeDevice(devices.read(usedUp))).isTrue();
+    }
+    int allowed = 0;
+    for (int i = 0; i < 40; i++) {
+      allowed += send("203.0.113.1", "/api/auth/sign-in", SIGN_IN, usedUp).getStatus() == 429 ? 0 : 1;
+    }
+    assertThat(allowed).as("the address pays").isEqualTo(20);
+    int left = 0;
+    while (limiter.tryTakeDeviceSignIn(devices.read(devices.issue(OWNER))).isZero()) {
+      left++;
+    }
+    assertThat(left).as("sign-ins of the account").isEqualTo(LimitProps.defaults().accountSignIn().burst());
+  }
+
+  /** Beyond its own limit the client pays, so the owner's other devices keep theirs. */
+  @Test
+  void aDeviceCookieCannotUseUpTheLimitOfTheOtherDevices() throws Exception {
+    String copied = devices.issue(OWNER);
+    int allowed = 0;
+    for (int i = 0; i < 100; i++) {
+      allowed += send("203.0.113.1", "/api/auth/sign-in", "{nonsense", copied).getStatus() == 429 ? 0 : 1;
+    }
+    assertThat(allowed).as("10 of the cookie, then 20 of the address").isEqualTo(30);
+
+    String other = devices.issue(OWNER);
+    for (int i = 0; i < 10; i++) {
+      assertThat(send("203.0.113.1", "/api/auth/sign-in", SIGN_IN, other).getStatus()).isEqualTo(200);
+    }
+    assertThat(send("203.0.113.1", "/api/auth/sign-in", SIGN_IN, other).getStatus()).isEqualTo(429);
+  }
+
   /** The cookie of an attacker's own account must not lift any other limit. */
   @Test
   void aDeviceCookieHelpsOnlyAtSignIn() throws Exception {

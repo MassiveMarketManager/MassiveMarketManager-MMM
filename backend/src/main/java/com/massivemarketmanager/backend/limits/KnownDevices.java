@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HexFormat;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,13 +23,14 @@ import org.springframework.stereotype.Component;
 
 /**
  * Remembers in a cookie that this browser signed in to an account before (OWASP "device cookies").
- * It is no credential: without the password it only gives attempts that others cannot use up.
+ * It is no credential: without the password it only gives a few attempts that others cannot use up
+ * ({@link Limiter#tryTakeDevice}).
  *
  * <p>The cookie holds the account id, a random part, the time, short MACs of the e-mail address and of
  * the password hash, and a MAC over everything. So whether it is genuine, and for which address, is
  * known before any limit is counted and without the database. It cannot be made up or used for
- * another account, and a changed password ends the exemption everywhere. (An old cookie can still use up
- * the devices' shared limit; the others then count like any other client.)
+ * another account, and a changed password ends the exemption everywhere. (A cookie from before the change still
+ * counts for the devices' shared limit, but one cookie can take only a part of it: LimitProps.)
  */
 @Component
 public class KnownDevices {
@@ -44,8 +46,12 @@ public class KnownDevices {
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
 
-  /** A genuine cookie; says nothing yet about whom the request is for. */
-  public record Device(long accountId, byte[] emailTag, byte[] passwordTag) {
+  /**
+   * A genuine cookie; says nothing yet about whom the request is for.
+   *
+   * @param id the random part: tells this cookie from all others of the account. Never log it
+   */
+  public record Device(long accountId, String id, byte[] emailTag, byte[] passwordTag) {
     @Override
     public String toString() {
       return "Device[<redacted>]";
@@ -103,12 +109,14 @@ public class KnownDevices {
     }
     var fields = ByteBuffer.wrap(signed);
     long accountId = fields.getLong();
-    fields.position(fields.position() + NONCE_BYTES);
+    byte[] nonce = new byte[NONCE_BYTES];
+    fields.get(nonce);
     Instant issued = Instant.ofEpochSecond(fields.getLong());
     byte[] emailTag = new byte[TAG_BYTES];
     byte[] passwordTag = new byte[TAG_BYTES];
     fields.get(emailTag).get(passwordTag);
-    return issued.plus(LIFETIME).isAfter(clock.instant()) ? new Device(accountId, emailTag, passwordTag) : null;
+    return issued.plus(LIFETIME).isAfter(clock.instant())
+        ? new Device(accountId, HexFormat.of().formatHex(nonce), emailTag, passwordTag) : null;
   }
 
   /** Whether the device signed in with this (normalised) address before. Needs no database. */

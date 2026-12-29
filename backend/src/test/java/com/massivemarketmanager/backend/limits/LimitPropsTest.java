@@ -26,12 +26,17 @@ class LimitPropsTest {
     assertThat(LimitProps.defaults().accountRequests()).isEqualTo(new Rate(300, 1200, Duration.ofMinutes(1)));
     assertThat(LimitProps.defaults().sessionRefresh()).isEqualTo(new Rate(20, 20, Duration.ofMinutes(1)));
     assertThat(LimitProps.defaults().accountRefresh()).isEqualTo(new Rate(120, 120, Duration.ofMinutes(1)));
+    assertThat(LimitProps.defaults().deviceSignIn()).isEqualTo(new Rate(10, 5, Duration.ofMinutes(1)));
+    assertThat(LimitProps.defaults().accountSignIn()).isEqualTo(new Rate(40, 20, Duration.ofMinutes(1)));
+    assertThat(LimitProps.defaults().deviceAttempts()).isEqualTo(20);
   }
 
   @Test
   void valuesThatMakeNoSenseStopTheStart() {
     assertThatThrownBy(() -> new Rate(0, 1, Duration.ofMinutes(1))).isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null, 5,
-        List.of(Duration.ofHours(72)), null)).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null, null,
+        5, List.of(Duration.ofHours(72)), null, null)).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null, null,
+        null, null, null, 0)).isInstanceOf(IllegalArgumentException.class);
   }
 }

@@ -35,6 +35,17 @@ class KnownDevicesTest {
     assertThat(devices.issue(owner)).isNotEqualTo(devices.issue(owner));
   }
 
+  /** Wrong passwords count per cookie: two devices of one account must not be mistaken for each other. */
+  @Test
+  void everyCookieHasAnIdOfItsOwnThatIsNeverPrinted() {
+    String cookie = devices.issue(owner);
+    var device = devices.read(cookie);
+
+    assertThat(devices.read(cookie).id()).isEqualTo(device.id());
+    assertThat(devices.read(devices.issue(owner)).id()).isNotEqualTo(device.id());
+    assertThat(device.toString()).isEqualTo("Device[<redacted>]");
+  }
+
   @Test
   void isWorthlessForAnotherAccountOrAfterAPasswordChange() {
     var device = devices.read(devices.issue(owner));

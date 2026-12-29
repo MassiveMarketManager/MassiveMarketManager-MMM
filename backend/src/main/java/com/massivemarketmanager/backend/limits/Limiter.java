@@ -16,8 +16,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
- * Counts per client, account and session and overall, in memory: there is one instance, and a restart may
- * forget. The number of remembered clients is bounded, or an attacker with many addresses could use
+ * Counts per client, account, session and device cookie and overall, in memory: there is one instance, and
+ * a restart may forget. The number of remembered clients is bounded, or an attacker with many addresses could use
  * up the memory.
  */
 @Slf4j
@@ -27,12 +27,16 @@ public class Limiter {
   static final int MAX_ENTRIES = 20_000;
   /** Longer than any bucket takes to fill up again, so forgetting an idle entry changes nothing. */
   private static final Duration IDLE = Duration.ofHours(25);
+  /** More than the others, because these are kept for months: one for every cookie with a wrong password. */
+  static final int MAX_DEVICES = 50_000;
 
   private final LimitProps props;
   private final TimeMeter time;
   private final Cache<String, Map<Limit, Bucket>> clients;
   private final Cache<Long, Account> accounts;
   private final Cache<Long, Bucket> sessions;
+  private final Cache<String, Bucket> deviceSignIns;
+  private final Cache<String, Integer> devices;
   private final Bucket signUps;
 
   private final ThrottledWarning reached = new ThrottledWarning(log, "A request limit was reached");
@@ -41,7 +45,7 @@ public class Limiter {
       new ThrottledWarning(log, "Requests without a public client address: is the reverse proxy sending it?");
   private final ThrottledWarning closed = new ThrottledWarning(log, "Sign-up is closed: the overall limit is used up");
 
-  private record Account(Bucket refunds, Bucket knownDevice, Bucket requests, Bucket refreshes) {
+  private record Account(Bucket refunds, Bucket signIns, Bucket requests, Bucket refreshes) {
   }
 
   @Autowired
@@ -69,6 +73,12 @@ public class Limiter {
         .evictionListener((Long _, Account _, RemovalCause cause) -> warnIfFull(cause, "accounts")).build();
     sessions = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterAccess(IDLE)
         .evictionListener((Long _, Bucket _, RemovalCause cause) -> warnIfFull(cause, "sessions")).build();
+    deviceSignIns = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterAccess(IDLE)
+        .evictionListener((String _, Bucket _, RemovalCause cause) -> warnIfFull(cause, "sign-ins of devices")).build();
+    // Not IDLE: this count does not fill up again. As long as a cookie can live: forgotten earlier, it would
+    // get its attempts again.
+    devices = Caffeine.newBuilder().maximumSize(MAX_DEVICES).expireAfterWrite(KnownDevices.LIFETIME).ticker(nanoTime::getAsLong)
+        .evictionListener((String _, Integer _, RemovalCause cause) -> warnIfFull(cause, "device cookies")).build();
     signUps = bucket(props.allSignUps());
   }
 
@@ -127,13 +137,59 @@ public class Limiter {
     }
   }
 
-  /** Sign-in from a device the account knows. */
-  Duration tryTakeKnownDevice(Long accountId) {
-    return tryTake(account(accountId).knownDevice(), "KNOWN_DEVICE");
+  /**
+   * A sign-in with a genuine device cookie: counts for the cookie and for all cookies of the account
+   * together, or for neither. Only for genuine ones; anything else could fill the memory.
+   */
+  Duration tryTakeDeviceSignIn(KnownDevices.Device device) {
+    Duration wait = tryTake(signInsOf(device), "DEVICE_SIGN_IN");
+    if (!wait.isZero()) {
+      return wait;
+    }
+    wait = tryTake(account(device.accountId()).signIns(), "ACCOUNT_SIGN_IN");
+    if (!wait.isZero()) {
+      signInsOf(device).addTokens(1);
+    }
+    return wait;
   }
 
-  void giveBackKnownDevice(Long accountId) {
-    account(accountId).knownDevice().addTokens(1);
+  void giveBackDeviceSignIn(KnownDevices.Device device) {
+    signInsOf(device).addTokens(1);
+    account(device.accountId()).signIns().addTokens(1);
+  }
+
+  private Bucket signInsOf(KnownDevices.Device device) {
+    return deviceSignIns.get(device.id(), _ -> bucket(props.deviceSignIn()));
+  }
+
+  long rememberedDeviceSignIns() {
+    return deviceSignIns.estimatedSize();
+  }
+
+  /**
+   * Counts a password tried with this cookie, or returns false: it has had its wrong passwords and exempts
+   * from nothing any more. Per cookie, so the other devices of the account keep their exemption.
+   */
+  boolean tryTakeDevice(KnownDevices.Device device) {
+    if (devices.asMap().merge(device.id(), 1, Integer::sum) <= props.deviceAttempts()) {
+      return true;
+    }
+    giveBackDevice(device);
+    return false;
+  }
+
+  void giveBackDevice(KnownDevices.Device device) {
+    devices.asMap().computeIfPresent(device.id(), (_, attempts) -> attempts <= 1 ? null : attempts - 1);
+  }
+
+  /** Counts nothing. */
+  boolean isUsedUp(KnownDevices.Device device) {
+    Integer attempts = devices.getIfPresent(device.id());
+    return attempts != null && attempts >= props.deviceAttempts();
+  }
+
+  long rememberedDevices() {
+    return devices.estimatedSize();
   }
 
   /** Any request with a valid access token: all tokens of the account, from every address, together. */
@@ -195,7 +251,7 @@ public class Limiter {
   }
 
   private Account account(Long id) {
-    return accounts.get(id, _ -> new Account(bucket(props.refund()), bucket(props.knownDevice()),
+    return accounts.get(id, _ -> new Account(bucket(props.refund()), bucket(props.accountSignIn()),
         bucket(props.accountRequests()), bucket(props.accountRefresh())));
   }
 
