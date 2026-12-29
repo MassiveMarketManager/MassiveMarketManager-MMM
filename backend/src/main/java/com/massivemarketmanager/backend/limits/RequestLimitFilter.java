@@ -29,10 +29,12 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * invalid, expired or forged token counts for the client. The check comes before the limit, so its cost
  * is bounded: it decodes and parses at most 1024 characters and computes at most one HMAC.
  *
- * <p>A sign-in with a genuine {@link KnownDevices} cookie counts for the account it was issued for
- * instead, as long as that has something left. So nobody behind the same address can use up the
- * sign-ins of a device the owner has used before. The e-mail address is not known yet here: if it turns
- * out to be another account's, {@link SignInGuard} counts the request for the client after all.
+ * <p>A sign-in with a genuine {@link KnownDevices} cookie counts for the cookie and the account it was
+ * issued for instead, as long as both have something left. So nobody behind the same address can use up the
+ * sign-ins of a device the owner has used before, and one cookie alone cannot use up those of the owner's
+ * other devices. The e-mail address is not known yet here: if it turns out to be another account's,
+ * {@link SignInGuard} counts the request for the client after all. After too many wrong passwords a cookie is
+ * treated like none.
  *
  * <p>Refreshing or signing out with a genuine refresh cookie counts for the session and its account
  * instead, as long as both have something left. So nobody behind the same address can end the work of
@@ -48,7 +50,7 @@ public class RequestLimitFilter extends OncePerRequestFilter {
   /** Same body as TooManyAttemptsException, written by hand: Spring MVC is not involved yet. */
   public static final String BODY = "{\"error\":\"TOO_MANY_ATTEMPTS\"}";
 
-  /** The {@link KnownDevices.Device} whose own limit has already paid for this request. */
+  /** The {@link KnownDevices.Device} if its limit and the one of its account have already paid for this request. */
   public static final String DEVICE = "com.massivemarketmanager.backend.limits.device";
 
   /** Set if the limit of an account has paid for this request, not the one of the client. */
@@ -80,7 +82,7 @@ public class RequestLimitFilter extends OncePerRequestFilter {
       @NonNull FilterChain chain) throws ServletException, IOException {
     // Exactly this spelling: any other one of the same path is simply not exempt.
     var device = SIGN_IN_PATH.equals(request.getRequestURI()) ? knownDevices.read(request) : null;
-    if (device != null && limiter.tryTakeKnownDevice(device.accountId()).isZero()) {
+    if (device != null && !limiter.isUsedUp(device) && limiter.tryTakeDeviceSignIn(device).isZero()) {
       request.setAttribute(DEVICE, device);
       chain.doFilter(request, response);
       return;

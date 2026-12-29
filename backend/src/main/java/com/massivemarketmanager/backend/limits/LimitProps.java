@@ -18,17 +18,21 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *                     expensive password hashing
  * @param refund       successful sign-ins that give their attempt back, per account; without this
  *                     limit an attacker's own account would make attempts free
- * @param knownDevice  sign-ins per account from devices that signed in to it before
+ * @param deviceSignIn sign-ins with a genuine device cookie, per cookie
+ * @param accountSignIn the same for all device cookies of an account together: more than one cookie can take, so
+ *                     whoever has copied one cannot keep the owner's other devices from signing in
  * @param allSignUps   sign-ups of everyone together; protects the mail quota (100 mails a day: at most
  *                     burst + refill sign-ups in 24 hours, each with up to two mails)
- * @param freeAttempts wrong passwords per client and address before the first pause
+ * @param freeAttempts wrong passwords per client and address before the first pause; an IPv6 network (/48)
+ *                     has four times as many for all its clients together
  * @param pauses       then these pauses, one after each further attempt; the last one stays
  * @param forgetAfter  time without attempts after which the count starts again
+ * @param deviceAttempts wrong passwords with one device cookie before it exempts from nothing any more
  */
 @ConfigurationProperties(prefix = "app.limits")
 public record LimitProps(Rate allRequests, Rate accountRequests, Rate signIn, Rate verify, Rate signUp, Rate refresh,
-    Rate sessionRefresh, Rate accountRefresh, Rate failedSignIn, Rate refund, Rate knownDevice, Rate allSignUps,
-    Integer freeAttempts, List<Duration> pauses, Duration forgetAfter) {
+    Rate sessionRefresh, Rate accountRefresh, Rate failedSignIn, Rate refund, Rate deviceSignIn, Rate accountSignIn,
+    Rate allSignUps, Integer freeAttempts, List<Duration> pauses, Duration forgetAfter, Integer deviceAttempts) {
 
   public LimitProps {
     allRequests = or(allRequests, new Rate(300, 1200, Duration.ofMinutes(1)));
@@ -41,7 +45,8 @@ public record LimitProps(Rate allRequests, Rate accountRequests, Rate signIn, Ra
     accountRefresh = or(accountRefresh, new Rate(120, 120, Duration.ofMinutes(1)));
     failedSignIn = or(failedSignIn, new Rate(20, 10, Duration.ofHours(1)));
     refund = or(refund, new Rate(5, 5, Duration.ofHours(1)));
-    knownDevice = or(knownDevice, new Rate(10, 5, Duration.ofMinutes(1)));
+    deviceSignIn = or(deviceSignIn, new Rate(10, 5, Duration.ofMinutes(1)));
+    accountSignIn = or(accountSignIn, new Rate(40, 20, Duration.ofMinutes(1)));
     allSignUps = or(allSignUps, new Rate(20, 20, Duration.ofDays(1)));
     freeAttempts = or(freeAttempts, 5);
     pauses = pauses == null || pauses.isEmpty()
@@ -49,13 +54,17 @@ public record LimitProps(Rate allRequests, Rate accountRequests, Rate signIn, Ra
             Duration.ofHours(4), Duration.ofHours(24))
         : List.copyOf(pauses);
     forgetAfter = or(forgetAfter, Duration.ofHours(48));
+    deviceAttempts = or(deviceAttempts, 20);
     if (freeAttempts < 1 || forgetAfter.compareTo(pauses.getLast()) <= 0) {
       throw new IllegalArgumentException("app.limits: at least one free attempt, and forget-after longer than the last pause");
+    }
+    if (deviceAttempts < 1) {
+      throw new IllegalArgumentException("app.limits: at least one attempt with a device cookie");
     }
   }
 
   public static LimitProps defaults() {
-    return new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+    return new LimitProps(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
   }
 
   private static <T> T or(T value, T fallback) {

@@ -183,7 +183,7 @@ public class AuthService {
     var userOpt = userRepository.findByEmail(email);
     if (ownDevice) {
       attempt = userOpt.filter(u -> knownDevices.isCurrent(device, u)).isPresent()
-          ? signInGuard.startKnown(device.accountId())
+          ? signInGuard.startKnown(device, client, email)
           : signInGuard.start(client, email, false); // the password has changed since
     }
     String hashToCheck = userOpt
