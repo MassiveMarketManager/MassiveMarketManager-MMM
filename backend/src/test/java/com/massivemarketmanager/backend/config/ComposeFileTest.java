@@ -166,7 +166,10 @@ class ComposeFileTest {
     /** For a list item without its name: that is the text before the first "=", whatever it is. */
     @Override
     public String toString() {
-      return path.endsWith("[]") ? path : path + "." + name;
+      // { NAME=value } and { NAME:value } are keys as a whole: cut, with dots, so that they never look like NAME.
+      boolean variable = path.endsWith(".environment") || path.endsWith(".args");
+      return path.endsWith("[]") ? path
+          : path + "." + name.replaceFirst(variable ? "(?s)\\W.*" : "(?s)[^\\w.-].*", "...");
     }
   }
 
@@ -182,8 +185,8 @@ class ComposeFileTest {
   private static Map<String, Object> load() {
     var options = new LoaderOptions();
     options.setAllowDuplicateKeys(false); // otherwise the last one wins and hides the others
-    try (Reader file = Files.newBufferedReader(Path.of("compose.yaml"))) {
-      return new Yaml(new SafeConstructor(options)).load(file);
+    try {
+      return new Yaml(new SafeConstructor(options)).load(plainText("compose.yaml"));
     } catch (MarkedYAMLException e) {
       // The cause is dropped on purpose: its message quotes the file.
       throw new IllegalStateException("compose.yaml is not valid, line " + (e.getProblemMark().getLine() + 1));
@@ -522,6 +525,416 @@ class ComposeFileTest {
     return matcher.matches() ? Integer.parseInt(matcher.group(1)) * (matcher.group(2).equals("g") ? 1024 : 1) : 0;
   }
 
+  private static final Map<String, Object> LIMITED_LOGS =
+      Map.of("driver", "json-file", "options", Map.of("max-size", "50m", "max-file", "5"));
+
+  /** When a service starts: with which profiles, again after its end, and after which others. */
+  private record Start(List<String> profiles, String restart, Map<String, Object> dependsOn) {}
+
+  private static final Map<String, String> HEALTHY = Map.of("condition", "service_healthy");
+  private static final Map<String, String> SUCCEEDED = Map.of("condition", "service_completed_successfully");
+
+  private static final Map<String, Start> STARTS = Map.of(
+      "postgres", new Start(List.of(), "unless-stopped", Map.of()),
+      "migrate", new Start(List.of(), "no", Map.of("postgres", HEALTHY)),
+      "mailpit", new Start(List.of("dev"), "no", Map.of()),
+      "app-dev", new Start(List.of("dev"), "on-failure:5",
+          Map.of("postgres", HEALTHY, "migrate", SUCCEEDED, "mailpit", HEALTHY)),
+      "app", new Start(List.of("prod"), "unless-stopped", Map.of("postgres", HEALTHY, "migrate", SUCCEEDED)),
+      // Nothing to wait for: it must not start the database or apply migrations.
+      "invitations", new Start(List.of("invitations"), "no", Map.of()));
+
+  /** Complete: PostgreSQL takes the last of two equal settings, in several spellings. */
+  private static final Map<String, List<String>> COMMANDS = Map.of("migrate", List.of("migrate"), "postgres", List.of(
+      "postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "password_encryption=scram-sha-256",
+      "-c", "log_connections=on", "-c", "log_disconnections=on",
+      "-c", "log_line_prefix=%m [%p] user=%u db=%d client=%r ", "-c", "log_error_verbosity=terse",
+      "-c", AUTHENTICATION_TIMEOUT.text()));
+
+  /** Without its last word the web application would start. */
+  private static final Map<String, List<String>> ENTRYPOINTS =
+      Map.of("invitations", List.of("java", "-jar", "/opt/app/app.jar", "invitations"));
+
+  /** They run once and end. */
+  private static final Set<String> WITHOUT_HEALTHCHECK = Set.of("migrate", "invitations");
+
+  private static final List<String> APP_HEALTHCHECK = List.of("CMD", "bash", "-c",
+      "exec 3<>/dev/tcp/127.0.0.1/9001 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 "
+          + "&& grep -q '\"status\":\"UP\"' <&3");
+
+  /** For postgres only the form is checked, not the command. */
+  private static final Map<String, List<String>> HEALTHCHECKS = Map.of("app", APP_HEALTHCHECK,
+      "app-dev", APP_HEALTHCHECK, "mailpit", List.of("CMD", "/mailpit", "readyz"));
+
+  /** Images that are not ours. Tag and digest change with every update. */
+  private static final Map<String, String> REPOSITORIES = Map.of("postgres", "postgres", "mailpit", "axllent/mailpit");
+
+  private static final Map<String, List<String>> PORTS = Map.of(
+      "mailpit", List.of("127.0.0.1:8025:8025"),
+      "app-dev", List.of("127.0.0.1:${APP_PORT:-9000}:9000"), "app", List.of("127.0.0.1:${APP_PORT:-9000}:9000"));
+
+  /**
+   * NAME=value for each service. Any other variable or value could change a setting that the application or the image
+   * has made safe, e.g. show the API documentation in production or allow Flyway to delete the schema.
+   */
+  private static final Map<String, String> VARIABLES = Map.of(
+      "postgres", """
+          POSTGRES_USER=${POSTGRES_USER:?set POSTGRES_USER in .env}
+          POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+          POSTGRES_DB=${POSTGRES_DB:?set POSTGRES_DB in .env}
+          DB_OWNER_USER=${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+          DB_OWNER_PASSWORD=${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+          DB_APP_USER=${DB_APP_USER:?set DB_APP_USER in .env}
+          DB_APP_PASSWORD=${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+          TZ=${TZ:-UTC}
+          PGDATA=/var/lib/postgresql/data/pgdata""",
+      "migrate", """
+          FLYWAY_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+          FLYWAY_USER=${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+          FLYWAY_PASSWORD=${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+          FLYWAY_LOCATIONS=filesystem:/flyway/sql
+          FLYWAY_PLACEHOLDERS_APP_ROLE=${DB_APP_USER:?set DB_APP_USER in .env}
+          FLYWAY_CLEAN_DISABLED=true
+          FLYWAY_VALIDATE_MIGRATION_NAMING=true
+          FLYWAY_REPORT_ENABLED=false
+          REDGATE_DISABLE_TELEMETRY=true
+          TZ=${TZ:-UTC}""",
+      "mailpit", """
+          MP_SMTP_AUTH_ACCEPT_ANY=true
+          MP_SMTP_AUTH_ALLOW_INSECURE=true
+          MP_SMTP_DISABLE_RDNS=true
+          MP_DISABLE_VERSION_CHECK=true""",
+      "app-dev", """
+          SPRING_APPLICATION_NAME=MassiveMarketManager
+          SPRING_PROFILES_ACTIVE=${SPRING_PROFILES_ACTIVE:-docker}
+          SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+          SPRING_DATASOURCE_USERNAME=${DB_APP_USER:?set DB_APP_USER in .env}
+          SPRING_DATASOURCE_PASSWORD=${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+          SERVER_PORT=9000
+          APP_TRUSTED_PROXY=10.231.7.1/32
+          APP_LIMITS_ALL_SIGN_UPS_BURST=1000
+          APP_LIMITS_ALL_SIGN_UPS_REFILL=1000
+          APP_LIMITS_ALL_SIGN_UPS_PER=1d
+          APP_AUTH_PUBLIC_SIGN_UP=${DEV_PUBLIC_SIGN_UP:-closed}
+          TZ=${TZ:-UTC}
+          JWT_SECRET=${JWT_SECRET:?set JWT_SECRET in .env}
+          SPRING_MAIL_HOST=mailpit
+          SPRING_MAIL_PORT=1025
+          SPRING_MAIL_USERNAME=
+          SPRING_MAIL_PASSWORD=
+          SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH=false
+          SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE=false
+          SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_REQUIRED=false
+          SPRINGDOC_API_DOCS_ENABLED=true
+          SPRINGDOC_SWAGGER_UI_ENABLED=true
+          APP_MAIL_FROM=${APP_MAIL_FROM:-no-reply@massivemarketmanager.de}
+          APP_FRONTEND_BASE_URL=${APP_FRONTEND_BASE_URL:-https://massivemarketmanager.de}""",
+      "app", """
+          SPRING_APPLICATION_NAME=MassiveMarketManager
+          SPRING_PROFILES_ACTIVE=${SPRING_PROFILES_ACTIVE:-docker}
+          SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+          SPRING_DATASOURCE_USERNAME=${DB_APP_USER:?set DB_APP_USER in .env}
+          SPRING_DATASOURCE_PASSWORD=${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+          SERVER_PORT=9000
+          APP_TRUSTED_PROXY=10.231.7.1/32
+          APP_AUTH_PUBLIC_SIGN_UP=closed
+          TZ=${TZ:-UTC}
+          JWT_SECRET=${JWT_SECRET:?set JWT_SECRET in .env}
+          SPRING_MAIL_HOST=${SPRING_MAIL_HOST:-smtp.eu.mailgun.org}
+          SPRING_MAIL_PORT=${SPRING_MAIL_PORT:-587}
+          SPRING_MAIL_USERNAME=${SPRING_MAIL_USERNAME:?set SPRING_MAIL_USERNAME in .env}
+          SPRING_MAIL_PASSWORD=${SPRING_MAIL_PASSWORD:?set SPRING_MAIL_PASSWORD in .env}
+          APP_MAIL_FROM=${APP_MAIL_FROM:-no-reply@massivemarketmanager.de}
+          APP_FRONTEND_BASE_URL=${APP_FRONTEND_BASE_URL:-https://massivemarketmanager.de}""",
+      "invitations", """
+          SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+          SPRING_DATASOURCE_USERNAME=${DB_APP_USER:?set DB_APP_USER in .env}
+          SPRING_DATASOURCE_PASSWORD=${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+          TZ=${TZ:-UTC}""");
+
+  /** The first rule that matches a connection counts. */
+  private static final List<String> HBA_RULES = List.of("local all all scram-sha-256",
+      "host all +mmm_network_login samenet scram-sha-256", "host all all all reject");
+
+  /** Every instruction; only what withoutFreeParts replaces by a word in angle brackets may change. */
+  private static final String DOCKERFILE = """
+      FROM maven:<tag> AS build
+      WORKDIR /app
+      COPY pom.xml .
+      RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests dependency:go-offline
+      COPY src ./src
+      RUN --mount=type=cache,target=/root/.m2 mvn -B -DskipTests clean package
+      RUN cp target/*.jar app.jar && java -Djarmode=tools -jar app.jar extract --destination extracted
+      FROM flyway/flyway:<tag>@<digest> AS migrate
+      COPY src/main/resources/db/migration /flyway/sql
+      ENV JAVA_TOOL_OPTIONS="-XX:-CreateCoredumpOnCrash"
+      USER 65534:65534
+      FROM eclipse-temurin:<tag> AS runtime
+      LABEL <texts>
+      RUN addgroup --system app && adduser --system --ingroup app app
+      USER app
+      WORKDIR /opt/app
+      COPY --from=build /app/extracted/lib/ /opt/app/lib/
+      COPY --from=build /app/extracted/app.jar /opt/app/app.jar
+      ENV MALLOC_ARENA_MAX=<number>
+      ENV JAVA_TOOL_OPTIONS="-XX:-CreateCoredumpOnCrash -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC \
+      -XX:MaxRAMPercentage=<number> -XX:InitialRAMPercentage=<number> \
+      -Djdk.virtualThreadScheduler.maxPoolSize=<number> -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
+      LABEL com.massivemarketmanager.invitations="1"
+      EXPOSE 9000
+      ENTRYPOINT ["java","-jar","/opt/app/app.jar"]""";
+
+  /** One instruction of the Dockerfile and the line where it starts. */
+  private record Instruction(int line, String text) {}
+
+  /** The dialogue of invitations contains the e-mail address: Docker must not record it. */
+  @Test
+  void noServiceCanFillTheDiskWithItsLog() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> check(wrong, name + ".logging",
+        (name.equals("invitations") ? Map.of("driver", "none") : LIMITED_LOGS).equals(service.get("logging"))));
+
+    assertThat(wrong).as("every service, also a new one, needs logging: *logging with the limits in LIMITED_LOGS; "
+        + "only invitations has the driver none").isEmpty();
+  }
+
+  @Test
+  void everyServiceStartsOnlyWhenItShould() {
+    var wrong = new ArrayList<String>();
+    // Here for all tests: the others only look at the services that exist.
+    STARTS.keySet().forEach(name -> check(wrong, name + " is missing", services().containsKey(name)));
+    services().forEach((name, service) -> {
+      var start = STARTS.get(name);
+      if (start == null) {
+        wrong.add(name + " is unknown");
+        return;
+      }
+      check(wrong, name + ".profiles", start.profiles().equals(service.getOrDefault("profiles", List.of())));
+      Object restart = service.getOrDefault("restart", "no");
+      // Without quotes YAML reads no as false.
+      check(wrong, name + ".restart", start.restart().equals(Boolean.FALSE.equals(restart) ? "no" : restart));
+      check(wrong, name + ".depends_on", start.dependsOn().equals(service.getOrDefault("depends_on", Map.of())));
+    });
+
+    assertThat(wrong).as("not exactly as in STARTS. Enter a new service there; one for development needs the "
+        + "profile dev, and app waits until migrate has succeeded. If a service is no longer needed, remove it from "
+        + "all tables of this test").isEmpty();
+  }
+
+  @Test
+  void everyServiceRunsOnlyTheExpectedCommand() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> {
+      check(wrong, name + ".command", Objects.equals(COMMANDS.get(name), service.get("command")));
+      check(wrong, name + ".entrypoint", Objects.equals(ENTRYPOINTS.get(name), service.get("entrypoint")));
+    });
+
+    assertThat(wrong).as("not exactly as in COMMANDS and ENTRYPOINTS. Undo the change, or enter it there if it weakens "
+        + "nothing: for postgres the command decides who may log in and what is logged").isEmpty();
+  }
+
+  @Test
+  void theImagesOfOthersComeFromTheExpectedRepository() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> check(wrong, name + ".image", USER_FROM_IMAGE.contains(name)
+        || REPOSITORIES.containsKey(name) && String.valueOf(service.get("image"))
+            .matches(Pattern.quote(REPOSITORIES.get(name)) + ":[\\w.-]+@sha256:[0-9a-f]{64}")));
+
+    assertThat(wrong).as("needs the image from REPOSITORIES, as repository:tag@sha256:digest. Enter a new service "
+        + "there only with a repository you trust").isEmpty();
+  }
+
+  /** Others wait for it, and without one nobody sees that a service hangs. */
+  @Test
+  void everyServiceThatKeepsRunningHasAHealthcheck() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> {
+      Object healthcheck = service.get("healthcheck");
+      if (WITHOUT_HEALTHCHECK.contains(name)) {
+        check(wrong, name + ".healthcheck", !service.containsKey("healthcheck"));
+        return;
+      }
+      check(wrong, name + ".healthcheck", isActiveHealthcheck(healthcheck));
+      check(wrong, name + ".healthcheck.test", name.equals("postgres")
+          || healthcheck instanceof Map<?, ?> map && Objects.equals(HEALTHCHECKS.get(name), map.get("test")));
+    });
+
+    assertThat(wrong).as("needs a healthcheck with a test as a list (CMD or CMD-SHELL), interval up to 30s, timeout up "
+        + "to 10s, up to 10 retries, start_period up to 120s, all in seconds, and nothing else. The test has to be the "
+        + "one in HEALTHCHECKS: enter a new one there only if it fails when the service does not work. Only services "
+        + "that run once have none (WITHOUT_HEALTHCHECK)").isEmpty();
+  }
+
+  private static boolean isActiveHealthcheck(Object healthcheck) {
+    return healthcheck instanceof Map<?, ?> map
+        && Set.of("test", "interval", "timeout", "retries", "start_period").containsAll(map.keySet())
+        && map.get("test") instanceof List<?> test && test.size() > 1
+        && Set.of("CMD", "CMD-SHELL").contains(test.getFirst())
+        && String.valueOf(map.get("interval")).matches("([1-9]|[12]\\d|30)s")
+        && String.valueOf(map.get("timeout")).matches("([1-9]|10)s")
+        && String.valueOf(map.get("retries")).matches("[1-9]|10")
+        && (!map.containsKey("start_period")
+            || String.valueOf(map.get("start_period")).matches("([1-9]\\d?|1[01]\\d|120)s"));
+  }
+
+  @Test
+  void everyServicePublishesOnlyTheExpectedPorts() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) ->
+        check(wrong, name + ".ports", Objects.equals(PORTS.get(name), service.get("ports"))));
+
+    assertThat(wrong).as("not exactly the ports in PORTS. Enter one there only if the host itself has to reach it")
+        .isEmpty();
+  }
+
+  @Test
+  void everyServiceGetsOnlyTheExpectedVariables() {
+    var wrong = new ArrayList<String>();
+    services().forEach((name, service) -> {
+      // As a list the names could not be told from the values.
+      if (!VARIABLES.containsKey(name)
+          || !(service.getOrDefault("environment", Map.of()) instanceof Map<?, ?> actual)) {
+        wrong.add(name + ".environment is not in VARIABLES or not written as NAME: value");
+        return;
+      }
+      var expected = new HashMap<String, String>();
+      VARIABLES.get(name).lines().map(l -> l.split("=", 2)).forEach(v -> expected.put(v[0], v[1]));
+      expected.forEach((variable, value) -> {
+        String place = name + ".environment." + variable;
+        Object given = actual.get(variable);
+        check(wrong, place + " is missing", actual.containsKey(variable));
+        // Without quotes yes, on and true are the same here, but not for Compose.
+        check(wrong, place + " has another value, or one that needs quotes", !actual.containsKey(variable)
+            || (given instanceof String || given instanceof Integer) && value.equals(given.toString()));
+      });
+      // Cut: { NAME=value } and { NAME:value } are names as a whole.
+      actual.keySet().stream().filter(v -> !expected.containsKey(v)).forEach(v -> wrong.add(
+          name + ".environment." + String.valueOf(v).replaceFirst("(?s)\\W.*", "") + " is unknown"));
+    });
+
+    assertThat(wrong).as("not exactly the variables in VARIABLES. Undo the change, or enter it there if it weakens "
+        + "nothing in production").isEmpty();
+  }
+
+  /** A profile, an imported file or another spelling could switch it on again. */
+  @Test
+  void theSettingsFilesKeepTheApiDocumentationOff() throws IOException {
+    var root = Path.of("src/main/resources");
+    List<Path> files;
+    try (Stream<Path> all = Files.walk(root)) {
+      files = all.toList();
+    }
+    assertThat(files)
+        .filteredOn(f -> f.getFileName().toString().matches("(?i)(application|invitations).*\\.(properties|xml|ya?ml)"))
+        .as("settings files: Spring reads such names by itself, e.g. for a profile. Put the settings into one of the "
+            + "two files, or give a file that has no settings another name")
+        .containsExactlyInAnyOrder(root.resolve("application.properties"), root.resolve("invitations.properties"));
+
+    var settings = new ArrayList<Entry>();
+    // All of them: the code can load a file with any name.
+    for (Path file : files.stream().filter(f -> f.toString().endsWith(".properties")).toList()) {
+      try (Reader reader = Files.newBufferedReader(file)) {
+        // Every setting, not only the last one with a name: Spring can read one file as several.
+        new Properties() {
+          @Override
+          public synchronized Object put(Object name, Object value) {
+            settings.add(new ComposeFileTest.Entry(file.getFileName().toString(), name.toString(), value.toString()));
+            return null;
+          }
+        }.load(reader);
+      }
+    }
+    assertThat(settings).filteredOn(e -> withoutSpelling(e.name()).matches("SPRING(DOC|PROFILES|CONFIG).*"))
+        .as("application.properties sets springdoc.api-docs.enabled and springdoc.swagger-ui.enabled to false, each "
+            + "once. Remove every other springdoc, spring.profiles or spring.config setting")
+        .containsExactlyInAnyOrder(new Entry("application.properties", "springdoc.api-docs.enabled", "false"),
+            new Entry("application.properties", "springdoc.swagger-ui.enabled", "false"));
+  }
+
+  @Test
+  void onlyTheTwoRolesMayLogInToTheDatabaseOverTheNetwork() throws IOException {
+    // A comment that ends with a backslash stays: it would swallow the rule in the next line.
+    var rules = plainText("ops/db/pg_hba.conf").lines()
+        .map(l -> l.replaceFirst("#.*(?<!\\\\)$", "").strip().replaceAll("\\s+", " "))
+        .filter(l -> !l.isEmpty()).toList();
+
+    assertThat(rules.equals(HBA_RULES)).as("ops/db/pg_hba.conf has not exactly the rules in HBA_RULES, in this order. "
+        + "Undo the change, or enter it there: only the two roles may log in over the network, only with SCRAM")
+        .isTrue();
+  }
+
+  /** Files, arguments and -D options in an image can outrank compose.yaml: they could open sign-up, for example. */
+  @Test
+  void theDockerfileHasOnlyTheExpectedInstructions() throws IOException {
+    var actual = instructions();
+    var expected = DOCKERFILE.lines().toList();
+    int same = 0;
+    while (same < Math.min(actual.size(), expected.size())
+        && withoutFreeParts(actual.get(same).text()).equals(expected.get(same))) {
+      same++;
+    }
+
+    assertThat(same == actual.size() && same == expected.size())
+        .as("Dockerfile, " + (same < actual.size() ? "line " + actual.get(same).line() : "at the end") + ": the first "
+            + "difference from DOCKERFILE. Undo the change, or enter it there if it adds no setting, file or right. "
+            + "Settings of the application belong in application.properties or compose.yaml").isTrue();
+  }
+
+  /**
+   * Java, Docker, Compose and PostgreSQL do not agree on which other characters are white space or end a line: a
+   * command or rule could look like a comment here and count there.
+   */
+  private static String plainText(String file) throws IOException {
+    String text = Files.readString(Path.of(file));
+    var other = Pattern.compile("[^\\x20-\\x7E\\r\\n]|\\r(?!\\n)").matcher(text);
+    if (other.find()) {
+      long line = 1 + text.substring(0, other.start()).chars().filter(c -> c == '\n').count();
+      throw new IllegalStateException(file + ", line " + line + ": only printable ASCII, spaces and normal line "
+          + "ends are allowed. Remove the other character, e.g. a tab");
+    }
+    return text;
+  }
+
+  /** Read as Docker does, as far as this file needs it: plainText refuses characters that Docker takes differently. */
+  private static List<Instruction> instructions() throws IOException {
+    var instructions = new ArrayList<Instruction>();
+    var text = new StringBuilder();
+    int start = 0;
+    String[] lines = plainText("Dockerfile").replace("\r\n", "\n").split("\n");
+    for (int i = 0; i < lines.length; i++) {
+      // Such a comment can choose another program to read the file, or another character than the backslash.
+      boolean directive = lines[i].matches("(?is)\\s*#\\s*(syntax|escape|check)\\s*=.*");
+      // Docker leaves these out between the lines of one instruction, too.
+      if (lines[i].isBlank() || lines[i].strip().startsWith("#") && !directive) {
+        continue;
+      }
+      if (text.isEmpty()) {
+        start = i + 1;
+      }
+      // After exactly one backslash the next line follows without a space; two do not continue the line.
+      boolean goesOn = lines[i].matches("(?s)(.*[^\\\\])?\\\\[ \\t]*");
+      text.append(goesOn ? lines[i].substring(0, lines[i].lastIndexOf('\\')) : lines[i]);
+      if (!goesOn) {
+        instructions.add(new Instruction(start, text.toString().strip()));
+        text.setLength(0);
+      }
+    }
+    if (!text.isEmpty()) {
+      instructions.add(new Instruction(start, text.toString().strip()));
+    }
+    return instructions;
+  }
+
+  /** Dependabot changes tags and digests; the numbers are for tuning. */
+  private static String withoutFreeParts(String instruction) {
+    return instruction
+        .replaceFirst("^FROM (maven|eclipse-temurin):(?!latest\\b)[\\w.-]+(@sha256:[0-9a-f]{64})?(?= AS )",
+            "FROM $1:<tag>")
+        .replaceFirst("^FROM flyway/flyway:[\\w.-]+@sha256:[0-9a-f]{64}(?= AS )", "FROM flyway/flyway:<tag>@<digest>")
+        .replaceFirst("^LABEL( +org\\.opencontainers\\.image\\.\\w+=\"[^\"\\\\$]*\")+$", "LABEL <texts>")
+        .replaceAll("(MALLOC_ARENA_MAX|RAMPercentage|maxPoolSize)=\\d+(\\.\\d+)?(?=[ \"]|$)", "$1=<number>");
+  }
+
   @Test
   void noServiceUsesASettingNobodyChecked() {
     var unknown = new ArrayList<String>();
@@ -558,11 +971,16 @@ class ComposeFileTest {
   /** A core limit of 0 does not apply when the kernel pipes the dump to a program: the JVM must not start one. */
   @Test
   void theJvmWritesNoCoreDump() throws IOException {
-    stagesThatRun().forEach((name, lines) ->
-        assertThat(lines.stream().filter(l -> l.contains("JAVA_TOOL_OPTIONS") || l.contains("CoredumpOnCrash")))
-            .as(name).singleElement().asString()
-            .matches("ENV JAVA_TOOL_OPTIONS=\"([^\"\\s]+ )*-XX:-CreateCoredumpOnCrash( [^\"\\s]+)*\"")
-            .containsOnlyOnce("CoredumpOnCrash")); // the JVM takes the last one
+    var wrong = new ArrayList<String>();
+    stagesThatRun().forEach((name, lines) -> {
+      var found = lines.stream().filter(l -> l.contains("JAVA_TOOL_OPTIONS") || l.contains("CoredumpOnCrash")).toList();
+      String line = found.size() == 1 ? found.getFirst() : "";
+      // Only once in the line, too: the JVM takes the last one.
+      check(wrong, name, line.indexOf("CoredumpOnCrash") == line.lastIndexOf("CoredumpOnCrash")
+          && line.matches("ENV JAVA_TOOL_OPTIONS=\"([^\"\\s]+ )*-XX:-CreateCoredumpOnCrash( [^\"\\s]+)*\""));
+    });
+    assertThat(wrong).as("stages of the Dockerfile that do not set JAVA_TOOL_OPTIONS exactly once, in one line with "
+        + "-XX:-CreateCoredumpOnCrash").isEmpty();
 
     // Options set here would replace those of the image or win over them.
     assertThat(entries()).filteredOn(e -> e.text().contains("CoredumpOnCrash")
@@ -574,7 +992,8 @@ class ComposeFileTest {
   void onlyHangWatchdogAddsCarrierThreads() throws IOException {
     String runtime = String.join("\n", stagesThatRun().get("runtime"));
 
-    assertThat(runtime).doesNotContain("virtualThreadScheduler.parallelism");
+    assertThat(runtime.contains("virtualThreadScheduler.parallelism"))
+        .as("Dockerfile, stage runtime: sets virtualThreadScheduler.parallelism").isFalse();
     // Exactly once: the JVM takes the last one.
     var maximum = Pattern.compile("virtualThreadScheduler\\.maxPoolSize=(\\d{1,5})(?=[ \"])").matcher(runtime).results()
         .map(m -> Integer.valueOf(m.group(1))).toList();
@@ -586,9 +1005,11 @@ class ComposeFileTest {
   /** From the jar that Maven builds, with the libraries inside, a hang while loading classes is more likely (#318). */
   @Test
   void theImageContainsTheExtractedJar() throws IOException {
-    assertThat(stagesThatRun().get("runtime")).filteredOn(l -> l.matches("(?i)\\s*(COPY|ADD)\\s.*"))
-        .containsExactly("COPY --from=build /app/extracted/lib/ /opt/app/lib/",
-            "COPY --from=build /app/extracted/app.jar /opt/app/app.jar");
+    var copies = stagesThatRun().get("runtime").stream().filter(l -> l.matches("(?i)\\s*(COPY|ADD)\\s.*")).toList();
+
+    assertThat(copies.equals(List.of("COPY --from=build /app/extracted/lib/ /opt/app/lib/",
+        "COPY --from=build /app/extracted/app.jar /opt/app/app.jar")))
+        .as("Dockerfile, stage runtime: copies only lib and app.jar of the extracted jar, in this order").isTrue();
   }
 
   @Test
