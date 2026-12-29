@@ -48,7 +48,7 @@ The dates are estimates. The current state is in the [milestones](https://github
 
 ## Quick start
 
-You need Docker with Docker Compose.
+You need Docker Engine 29.10.2 or newer with Docker Compose. `docker version --format '{{.Server.Version}}'` shows your version.
 
 1. Clone the repository, copy `backend/env.example` to `backend/.env` and fill in every empty value. `env.example` explains how to generate each secret. There are no default credentials.
 2. Start the backend with its database and a mail catcher:
