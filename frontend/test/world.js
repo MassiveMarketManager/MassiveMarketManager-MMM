@@ -75,7 +75,7 @@ export function createWorld() {
     if (path === SIGN_IN) {
       const user = [ANNA, BEN].find((u) => u.email === body.email)
       if (!user) return json(401, { error: "INVALID_CREDENTIALS" })
-      const csrf = `${++ids}`.padStart(43, "c")
+      const csrf = `${++ids}`.padEnd(43, "c") // different from the first characters on, like the real ones
       const session = { user, csrf, endsAt: time + 4 * HOUR, lastActivity: time, ended: false }
       sessions.push(session)
       return issue(session)

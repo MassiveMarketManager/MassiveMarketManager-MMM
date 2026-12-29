@@ -876,6 +876,351 @@ describe("signing out", () => {
     assert.equal(world.notes.has("mmm_sign_out_open"), false)
   })
 
+  for (const withLocks of [true, false]) {
+    test(`somebody else has signed in since "Could not load your account": their session is left alone (${withLocks ? "with" : "without"} Web Locks)`, async () => {
+      const world = createWorld()
+      const before = await world.signedIn()
+      before.close()
+      world.plan(REFRESH, "offline")
+      const anna = world.openTab({ withLocks })
+      await world.settle()
+      assert.equal(anna.phase(), "unreachable")
+      const ben = world.openTab({ withLocks, start: false })
+      await ben.session.signIn(BEN.email, "secret-password")
+      await world.settle()
+      await anna.session.signOut()
+      await world.settle()
+      assert.equal(world.isSignedInAnywhere(BEN), true)
+      assert.equal(world.sent(LOGOUT).length, 0)
+      assert.equal(anna.phase(), "signedOut")
+      assert.equal(anna.state().notice, "otherDevices")
+      assert.deepEqual(ben.phases, ["starting", "signedIn"])
+      assert.ok(world.written.every(([key]) => key !== "mmm_sign_out_open"))
+    })
+  }
+
+  test("somebody else signs in between two attempts to refresh: their session is left alone", async () => {
+    const world = createWorld()
+    let refuse
+    const anna = await reloaded(world, () => {
+      const refused = new Promise((resolve) => { refuse = resolve })
+      world.plan(REFRESH, async () => {
+        await refused
+        return new Response(null, { status: 403 })
+      })
+      world.plan(REFRESH, "offline")
+    })
+    const ben = world.openTab({ start: false })
+    const signingIn = ben.session.signIn(BEN.email, "secret-password")
+    await world.settle()
+    refuse()
+    await signingIn
+    await world.settle()
+    assert.equal(anna.phase(), "unreachable")
+    const [first, second] = world.sent(REFRESH).map((sent) => sent.headers["X-CSRF-Token"])
+    assert.notEqual(first, second, "the second attempt asked about Ben")
+    await anna.session.signOut()
+    await world.settle()
+    assert.equal(world.isSignedInAnywhere(BEN), true)
+    assert.equal(anna.state().notice, "otherDevices")
+    assert.equal(ben.phase(), "signedIn")
+  })
+
+  test("the data were hidden because somebody else signed in, and no network: their session is left alone", async () => {
+    const world = createWorld()
+    const anna = await world.signedIn()
+    const ben = world.openTab({ start: false })
+    world.plan(REFRESH, "offline")
+    await ben.session.signIn(BEN.email, "secret-password")
+    await world.settle()
+    assert.equal(anna.phase(), "unreachable")
+    await anna.session.signOut()
+    await world.settle()
+    assert.equal(world.isSignedInAnywhere(BEN), true)
+    assert.equal(anna.state().notice, "otherDevices")
+    assert.equal(ben.phase(), "signedIn")
+  })
+
+  test("in a tab that never had a session: whoever has signed in in another one is left alone", async () => {
+    const world = createWorld()
+    const tab = world.openTab()
+    await world.signedIn(BEN)
+    await tab.session.signOut()
+    assert.equal(world.isSignedInAnywhere(BEN), true)
+    assert.equal(world.sent(LOGOUT).length, 0)
+  })
+
+  test("from \"Could not load your account\" right after the start: the server is told", async () => {
+    const world = createWorld()
+    const tab = await reloaded(world, () => world.plan(REFRESH, "offline"))
+    assert.equal(tab.phase(), "unreachable")
+    await tab.session.signOut()
+    assert.equal(world.isSignedInAnywhere(ANNA), false)
+    assert.equal(world.sent(LOGOUT).length, 1)
+    assert.equal(tab.state().notice, null)
+  })
+
+  test("\"Try again\" after somebody else has signed in: from then on it means their session", async () => {
+    const world = createWorld()
+    const tab = await reloaded(world, () => world.plan(REFRESH, "offline"))
+    const ben = world.openTab({ start: false })
+    await ben.session.signIn(BEN.email, "secret-password")
+    world.plan(REFRESH, "offline")
+    await tab.session.restore()
+    assert.equal(tab.phase(), "unreachable")
+    await tab.session.signOut()
+    await world.settle()
+    assert.equal(world.isSignedInAnywhere(BEN), false)
+    assert.equal(tab.state().notice, null)
+    assert.equal(ben.phase(), "signedOut")
+  })
+
+  // Ben's cookies arrive, but no page gets the answer. Each returns the tab in which he tries again.
+  for (const [what, interrupt] of [
+    ["the answer broke off", async (world, tab) => {
+      world.plan(SIGN_IN, (real) => {
+        const response = real()
+        response.json = async () => { throw new TypeError("terminated") }
+        return response
+      })
+      await assert.rejects(tab.session.signIn(BEN.email, "secret-password"), { status: 0 })
+      return tab
+    }],
+    ["the tab was closed before the answer", async (world, tab) => {
+      const answer = world.hold(SIGN_IN)
+      tab.session.signIn(BEN.email, "secret-password")
+      await world.settle()
+      tab.close()
+      answer()
+      await world.settle()
+      return world.openTab({ start: false })
+    }],
+  ]) {
+    /** Anna's sign-out is still open, because the second try during Ben's sign-in has failed as well. */
+    const interrupted = async (world) => {
+      const tab = await world.signedIn()
+      world.plan(LOGOUT, "offline")
+      world.plan(LOGOUT, "offline")
+      await tab.session.signOut()
+      const retry = await interrupt(world, tab)
+      assert.equal(world.sent(LOGOUT).length, 2)
+      assert.equal(world.notes.has("mmm_sign_out_open"), true)
+      world.requests.length = 0
+      return retry
+    }
+
+    test(`still open when somebody else signed in, but ${what}: the next start leaves their session alone`, async () => {
+      const world = createWorld()
+      const tab = await interrupted(world)
+      tab.close()
+      const next = world.openTab()
+      await world.settle()
+      assert.equal(world.isSignedInAnywhere(BEN), true)
+      assert.equal(world.requests.length, 0)
+      assert.equal(next.phase(), "signedOut")
+      assert.equal(next.state().notice, "otherDevices")
+      assert.equal(world.notes.has("mmm_sign_out_open"), false)
+
+      next.close()
+      const reloadedTab = world.openTab()
+      await world.settle()
+      assert.equal(reloadedTab.phase(), "signedIn")
+      assert.equal(reloadedTab.state().user.id, BEN.id)
+    })
+
+    test(`still open when somebody else signed in, but ${what}: signing in again leaves their session alone`, async () => {
+      const world = createWorld()
+      const tab = await interrupted(world)
+      await tab.session.signIn(BEN.email, "secret-password")
+      assert.deepEqual(world.requests.map((sent) => sent.path), [SIGN_IN])
+      assert.equal(tab.phase(), "signedIn")
+      assert.equal(tab.state().notice, "otherDevices")
+      assert.equal(world.notes.has("mmm_sign_out_open"), false)
+    })
+  }
+
+  for (const [what, unclear] of [
+    ["from an earlier version", () => "1"],
+    ["empty", () => ""],
+    ["too long", (csrf) => csrf.slice(0, 9)],
+  ]) {
+    test(`a note that cannot be understood (${what}): removed, and the server is left alone`, async () => {
+      const world = createWorld()
+      const tab = await world.signedIn()
+      world.plan(LOGOUT, "offline")
+      await tab.session.signOut()
+      tab.close()
+      world.notes.set("mmm_sign_out_open", unclear(world.sent(LOGOUT)[0].headers["X-CSRF-Token"]))
+      world.requests.length = 0
+      const next = world.openTab()
+      await world.settle()
+      assert.equal(world.requests.length, 0)
+      assert.equal(world.isSignedInAnywhere(ANNA), true)
+      assert.equal(next.phase(), "signedOut")
+      assert.equal(next.state().notice, "otherDevices")
+      assert.equal(world.notes.has("mmm_sign_out_open"), false)
+    })
+  }
+
+  test("a note about another session hides nothing and stops no refresh", async () => {
+    const world = createWorld()
+    const ben = await world.signedIn(BEN)
+    world.notes.set("mmm_sign_out_open", "another1")
+    ben.session.storageChanged("mmm_sign_out_open", "another1")
+    await world.pass(14 * MINUTE)
+    assert.deepEqual(ben.phases, ["starting", "signedOut", "signedIn"])
+    assert.equal(world.sent(REFRESH).length, 1)
+  })
+
+  test("the cookie has gone: a tab that could not load the account follows all the same", async () => {
+    const world = createWorld()
+    const waiting = await reloaded(world, () => world.plan(REFRESH, "offline"))
+    const tab = world.openTab()
+    await world.settle()
+    assert.equal(waiting.phase(), "unreachable")
+    world.dropCookies()
+    await tab.session.signOut()
+    await world.settle()
+    assert.equal(waiting.phase(), "signedOut")
+  })
+
+  test("somebody else signs in and out: a tab that could not load the first account follows", async () => {
+    const world = createWorld()
+    const waiting = await reloaded(world, () => world.plan(REFRESH, "offline"))
+    const ben = world.openTab({ start: false })
+    await ben.session.signIn(BEN.email, "secret-password")
+    await world.settle()
+    assert.equal(waiting.phase(), "unreachable")
+    await ben.session.signOut()
+    await world.settle()
+    assert.equal(waiting.phase(), "signedOut")
+  })
+
+  test("signing out again while it is still open does not lose the note", async () => {
+    const world = createWorld()
+    const tab = await world.signedIn()
+    world.plan(LOGOUT, "offline")
+    await tab.session.signOut()
+    await tab.session.signOut()
+    tab.close()
+    world.openTab()
+    await world.settle()
+    assert.equal(world.isSignedInAnywhere(ANNA), false)
+  })
+
+  test("signed out while another tab waited for its refresh and was not told: that refresh is not sent", async () => {
+    const world = createWorld()
+    const tab = await world.signedIn()
+    const other = world.openTab()
+    await world.settle()
+    const answer = world.hold(REFRESH)
+    const before = world.sent(REFRESH).length
+    await world.pass(13 * MINUTE) // one refreshes, the other one waits for the lock
+    assert.equal(world.sent(REFRESH).length, before + 1)
+    other.open = false
+    world.plan(LOGOUT, "offline")
+    tab.session.signOut()
+    answer()
+    await world.settle()
+    assert.equal(world.sent(REFRESH).length, before + 1)
+    assert.equal(other.phase(), "signedOut")
+  })
+
+  test("\"Try again\" in a tab that has shown the first account: from then on it means the new session", async () => {
+    const world = createWorld()
+    const tab = await world.signedIn()
+    const ben = world.openTab({ start: false })
+    world.plan(REFRESH, "offline")
+    await ben.session.signIn(BEN.email, "secret-password")
+    await world.settle()
+    assert.equal(tab.phase(), "unreachable")
+    world.plan(REFRESH, "offline")
+    await tab.session.restore()
+    assert.equal(tab.phase(), "unreachable")
+    await tab.session.signOut()
+    await world.settle()
+    assert.equal(world.isSignedInAnywhere(BEN), false)
+    assert.equal(world.sent(LOGOUT).length, 1)
+    assert.equal(ben.phase(), "signedOut")
+  })
+
+  for (const [what, network] of [["the server answers", true], ["no network", false]]) {
+    test(`"Try again" while a request of the first account is on its way, then it gets 401 (${what}): not repeated as somebody else`, async () => {
+      const world = createWorld()
+      const tab = await world.signedIn()
+      let refuse
+      const refused = new Promise((resolve) => { refuse = resolve })
+      world.plan(DATA, async () => {
+        await refused
+        return new Response(null, { status: 401 })
+      })
+      const old = tab.session.request(DATA).then(() => "data", (err) => err)
+      const ben = world.openTab({ start: false })
+      world.plan(REFRESH, "offline")
+      await ben.session.signIn(BEN.email, "secret-password")
+      await world.settle()
+      assert.equal(tab.phase(), "unreachable")
+      let answer
+      const answered = new Promise((resolve) => { answer = resolve })
+      world.plan(REFRESH, async (real) => {
+        await answered
+        if (!network) throw new TypeError("Failed to fetch")
+        return real()
+      })
+      const again = tab.session.restore()
+      refuse()
+      await world.settle()
+      answer()
+      await again
+      const err = await old
+      assert.equal(err.name, "ApiError")
+      assert.equal(err.status, network ? 401 : 0)
+      assert.equal(world.sent(DATA).length, 1)
+      assert.equal(tab.phase(), network ? "starting" : "unreachable")
+      assert.equal(ben.phase(), "signedIn")
+    })
+  }
+
+  test("a request of the first account gets 401 after somebody else was accepted: no other error, not repeated", async () => {
+    const world = createWorld()
+    const tab = await world.signedIn()
+    let refuse
+    const refused = new Promise((resolve) => { refuse = resolve })
+    world.plan(DATA, async () => {
+      await refused
+      return new Response(null, { status: 401 })
+    })
+    const old = tab.session.request(DATA).then(() => "data", (err) => err)
+    const ben = world.openTab({ start: false })
+    world.plan(REFRESH, "offline")
+    await ben.session.signIn(BEN.email, "secret-password")
+    await world.settle()
+    assert.equal(tab.phase(), "unreachable")
+    await tab.session.restore()
+    await world.settle()
+    assert.equal(tab.reloads, 1)
+    refuse()
+    const err = await old
+    assert.equal(err.name, "ApiError")
+    assert.equal(err.status, 401)
+    assert.equal(world.sent(DATA).length, 1)
+  })
+
+  test("signing out while the server is still being asked, and somebody else has signed in: their session is left alone", async () => {
+    const world = createWorld()
+    const tab = await reloaded(world, () => world.hold(REFRESH))
+    assert.equal(tab.phase(), "starting")
+    const ben = world.openTab({ withLocks: false, start: false })
+    await ben.session.signIn(BEN.email, "secret-password")
+    const signingOut = tab.session.signOut()
+    await world.pass(31 * SECOND)
+    await signingOut
+    assert.equal(world.isSignedInAnywhere(BEN), true)
+    assert.equal(world.sent(LOGOUT).length, 0)
+    assert.equal(tab.state().notice, "otherDevices")
+    assert.equal(ben.phase(), "signedIn")
+  })
+
   test("two tabs start with an open sign-out: finished once, and neither talks about other devices", async () => {
     const world = createWorld()
     const tab = await world.signedIn()
@@ -902,7 +1247,21 @@ test("the storage is full: working and signing out work all the same", async () 
   assert.equal(tab.state().notice, "signOutOpen")
   await tab.session.signIn(BEN.email, "secret-password")
   assert.equal(world.sent(LOGOUT).length, 2, "finished before signing in")
+  assert.equal(world.isSignedInAnywhere(ANNA), false)
   assert.equal(tab.phase(), "signedIn")
+})
+
+test("the storage is full, and somebody else has signed in in another tab: their session is left alone", async () => {
+  const world = createWorld()
+  const tab = await world.signedIn()
+  world.fillStorage()
+  world.plan(LOGOUT, "offline")
+  await tab.session.signOut()
+  const ben = world.openTab({ start: false })
+  await ben.session.signIn(BEN.email, "secret-password")
+  await tab.session.signIn(ANNA.email, "secret-password")
+  assert.equal(world.isSignedInAnywhere(BEN), true)
+  assert.equal(world.sent(LOGOUT).length, 1)
 })
 
 test("a wrong password changes nothing", async () => {
@@ -914,7 +1273,7 @@ test("a wrong password changes nothing", async () => {
   assert.equal(world.sent(REFRESH).length, 0)
 })
 
-test("only the two notes are ever stored, never a token, and old tokens are removed", async () => {
+test("only the two notes are ever stored, never a token or a whole CSRF value, and old tokens are removed", async () => {
   const world = createWorld()
   world.notes.set("mmm_access_token", "secret-old")
   world.notes.set("mmm_refresh_token", "secret-old")
@@ -930,7 +1289,10 @@ test("only the two notes are ever stored, never a token, and old tokens are remo
   await world.settle()
 
   assert.deepEqual([...new Set(world.written.map(([key]) => key))].sort(), ["mmm_last_activity", "mmm_sign_out_open"])
+  const csrf = world.sent(LOGOUT)[0].headers["X-CSRF-Token"]
+  assert.equal(csrf.length, 43)
   for (const [key, value] of world.written) {
-    assert.match(value, key === "mmm_last_activity" ? /^\d{13}$/ : /^1$/)
+    if (key === "mmm_last_activity") assert.match(value, /^\d{13}$/)
+    else assert.equal(value, csrf.slice(0, 8))
   }
 })

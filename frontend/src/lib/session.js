@@ -63,6 +63,8 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
 
   let started = false
   let token = null // { value, expiresAt, csrf: the cookie that belongs to it }
+  // The CSRF value of the session this tab means: the one it last got a token for, or was told to ask about.
+  let askedAbout = null
   let userId = null
   let endsAt = 0
   let warningClosed = null // the CSRF value of the session it was closed for: a refresh keeps it
@@ -87,6 +89,7 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
     generation++
     clearTimer(timer)
     token = null
+    askedAbout = null
     userId = null
     refreshing = null
     failure = null
@@ -117,7 +120,10 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
     storage.removeItem(key)
   }
 
+  /** Says whose sign-out is open: enough to tell two sessions apart, but never the whole value. */
+  const noteFor = (csrf) => csrf?.slice(0, 8)
   const signOutOpen = () => read(SIGN_OUT_NOTE) !== null
+  const isSignedOut = (csrf) => read(SIGN_OUT_NOTE) === noteFor(csrf)
   const noteActivity = (at) => write(ACTIVITY_NOTE, String(at))
 
   /** Milliseconds; NaN if unknown, negative if the clock was set back. */
@@ -172,6 +178,7 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
       return
     }
     userId = answer.user.id
+    askedAbout = answer.csrf
     // Counted from the question, so never too long.
     token = { value: answer.accessToken, expiresAt: answer.askedAt + answer.expiresIn * SECOND, csrf: answer.csrf }
     // Never too short, although the server rounds down: asked too early, it would say yes once more, and
@@ -245,7 +252,7 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
     const csrf = readCsrf()
     // The second line behind restore() and check(), while holding the lock: another tab may have signed
     // out while this one was waiting, and after a 403 the cookie may have gone.
-    if (asked !== generation || !csrf || signOutOpen()) throw new ApiError(401, null)
+    if (asked !== generation || !csrf || isSignedOut(csrf)) throw new ApiError(401, null)
     const answer = await requestTokens("/api/auth/session/refresh", {
       headers: { "X-CSRF-Token": csrf },
       body: { inactiveSeconds: inactiveSeconds() },
@@ -266,7 +273,9 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
 
   /** For the start of the page and "Try again". */
   async function restore() {
-    if (readCsrf()) await ask()
+    // Not in ask(): check() also asks when the cookie has changed, and nobody here chose that session.
+    askedAbout = readCsrf()
+    if (askedAbout) await ask()
     else end() // visitors without a session cause no request
   }
 
@@ -289,7 +298,7 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
     const csrf = readCsrf()
     // Signed out in another tab, or the session is over. The note is compared as well: a page in the
     // back/forward cache is not told about it, and after a sign-out without network the cookie is still there.
-    if (!csrf || signOutOpen()) {
+    if (!csrf || isSignedOut(csrf)) {
       end()
       return
     }
@@ -341,7 +350,7 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
         // The cookie has gone, or it belongs to somebody who has signed in since: nobody can tell the
         // server any more which session was meant.
         if (!csrf || readCsrf() !== csrf) {
-          remove(SIGN_OUT_NOTE)
+          if (!isSignedOut(readCsrf())) remove(SIGN_OUT_NOTE) // or it can still be finished
           return "otherDevices"
         }
         try {
@@ -362,6 +371,12 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
     }
   }
 
+  /** For a note that was found: only the session it was written for is ended. Needs the lock. */
+  function endNoted() {
+    const csrf = readCsrf()
+    return endOnServer(isSignedOut(csrf) ? csrf : null)
+  }
+
   async function finishSignOut(task) {
     const asked = generation
     const show = (notice) => {
@@ -375,10 +390,11 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
 
   function signOut() {
     const cookie = readCsrf()
-    const csrf = token?.csrf ?? cookie // while this waits for the lock, somebody else may sign in
+    // Not the cookie: somebody else may have signed in since, or do so while this waits for the lock.
+    const csrf = askedAbout
     end()
     // The other tabs drop their data when they see the note. Not if they already belong to somebody else.
-    if (!cookie || cookie === csrf) write(SIGN_OUT_NOTE, "1")
+    if (csrf && (!cookie || cookie === csrf)) write(SIGN_OUT_NOTE, noteFor(csrf))
     return finishSignOut(() => endOnServer(csrf))
   }
 
@@ -387,7 +403,7 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
     const answer = await exclusively(async () => {
       if (signOutOpen()) {
         // Last chance: signing in replaces the cookies. If it fails again, signing in works all the same.
-        notice = await endOnServer(readCsrf()).catch(() => "signOutOpen")
+        notice = await endNoted().catch(() => "signOutOpen")
         set({ notice })
       }
       const tokens = await requestTokens("/api/auth/sign-in", { body: { email, password } })
@@ -430,9 +446,8 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
       started = true
       OLD_TOKENS.forEach(remove)
       if (signOutOpen()) {
-        const csrf = readCsrf()
         // Another tab may finish it while this one waits for the lock.
-        finishSignOut(() => (signOutOpen() ? endOnServer(csrf) : null))
+        finishSignOut(() => (signOutOpen() ? endNoted() : null))
       } else {
         restore()
       }
@@ -452,7 +467,9 @@ export function createSession({ request, storage, locks, readCsrf, now, setTimer
     /** Another tab wrote one of the notes. */
     storageChanged(key, value) {
       unsaved.delete(key) // theirs is newer
-      if (key === SIGN_OUT_NOTE && value !== null) {
+      // The event may come late, when the note is about a session that this tab no longer belongs to.
+      const ours = [askedAbout, readCsrf()].map(noteFor)
+      if (key === SIGN_OUT_NOTE && ours.includes(value)) {
         if (state.phase !== "signedOut") end()
       } else {
         check()
