@@ -18,6 +18,7 @@ import com.massivemarketmanager.backend.user.CurrentUserService;
 import com.massivemarketmanager.backend.user.User;
 import com.massivemarketmanager.backend.user.UserMapperImpl;
 import com.massivemarketmanager.backend.user.UserRepository;
+import jakarta.servlet.http.Cookie;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -60,6 +61,9 @@ import org.springframework.transaction.support.TransactionOperations;
     AccessTokens.class, RefreshTokenSigner.class})
 @TestPropertySource(properties = {"security.jwt.secret=dGhlIHNlY3JldCBvZiB0aGUgdGVzdHMsIDMyIGJ5dGVzIQ==",
     "app.auth.public-sign-up=open", // closed: SignUpByInvitationWebTest
+    // the wrong passwords of one cookie are more than the usual ten at once
+    "app.limits.device-sign-in.burst=100", "app.limits.device-sign-in.refill=1", "app.limits.device-sign-in.per=1h",
+    "app.limits.account-sign-in.burst=100", "app.limits.account-sign-in.refill=1", "app.limits.account-sign-in.per=1h",
     "app.limits.all-sign-ups.burst=1000", "app.limits.all-sign-ups.refill=1000", "app.limits.all-sign-ups.per=1m"})
 @ImportAutoConfiguration({SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class,
     SecurityFilterAutoConfiguration.class})
@@ -84,6 +88,7 @@ class AuthEnumerationWebTest {
 
   @Autowired MockMvc mvc;
   @Autowired PasswordEncoder encoder;
+  @Autowired KnownDevices devices;
 
   @MockitoBean UserRepository users;
   @MockitoBean VerificationService verificationService;
@@ -287,15 +292,36 @@ class AuthEnumerationWebTest {
     assertThat(histories.getFirst()).startsWith("401 401 401 401 401 429").endsWith("Retry-After 60");
   }
 
-  private String historyOfWrongPasswords(String email, String client) throws Exception {
+  /** Twenty wrong passwords, then it is like no cookie at all, also from outside. Another device is not affected. */
+  @Test
+  void aDeviceCookieDoesNotGiveUnlimitedAttempts() throws Exception {
+    known(AccountStatus.ACTIVE);
+    var cookie = new Cookie(KnownDevices.COOKIE, devices.cookie(table.get(KNOWN)).getValue());
+    String client = newClient();
+    for (int i = 0; i < 20; i++) {
+      assertThat(wrongPassword(KNOWN, client, cookie).getStatus()).isEqualTo(401);
+    }
+
+    assertThat(historyOfWrongPasswords(KNOWN, client, cookie)).isEqualTo(historyOfWrongPasswords(KNOWN, newClient()));
+
+    var other = new Cookie(KnownDevices.COOKIE, devices.cookie(table.get(KNOWN)).getValue());
+    assertThat(wrongPassword(KNOWN, client, other).getStatus()).isEqualTo(401);
+  }
+
+  private MockHttpServletResponse wrongPassword(String email, String client, Cookie... cookies) throws Exception {
+    return mvc.perform(post("/api/auth/sign-in").with(request -> {
+      request.setRemoteAddr(client);
+      request.setCookies(cookies);
+      return request;
+    }).contentType(MediaType.APPLICATION_JSON)
+        .content("{\"email\":\"" + email + "\",\"password\":\"a wrong password\"}")).andReturn().getResponse();
+  }
+
+  private String historyOfWrongPasswords(String email, String client, Cookie... cookies) throws Exception {
     var history = new StringBuilder();
     MockHttpServletResponse last = null;
     for (int i = 0; i < 8; i++) {
-      last = mvc.perform(post("/api/auth/sign-in").with(request -> {
-        request.setRemoteAddr(client);
-        return request;
-      }).contentType(MediaType.APPLICATION_JSON)
-          .content("{\"email\":\"" + email + "\",\"password\":\"a wrong password\"}")).andReturn().getResponse();
+      last = wrongPassword(email, client, cookies);
       history.append(last.getStatus()).append(' ');
     }
     return history + fingerprint(last) + " Retry-After " + last.getHeader("Retry-After");

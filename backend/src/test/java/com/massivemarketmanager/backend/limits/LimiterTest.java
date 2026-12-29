@@ -95,7 +95,7 @@ class LimiterTest {
   @ExtendWith(OutputCaptureExtension.class)
   void theNumberOfRememberedAccountsIsBoundedToo(CapturedOutput output) throws Exception {
     for (long id = 0; id < Limiter.MAX_ENTRIES * 2L; id++) {
-      limiter.tryTakeKnownDevice(id);
+      limiter.tryTakeAccount(id);
     }
     Thread.sleep(300);
     assertThat(limiter.rememberedAccounts()).isLessThanOrEqualTo(Limiter.MAX_ENTRIES + 100L);
@@ -112,6 +112,118 @@ class LimiterTest {
     Thread.sleep(300);
     assertThat(limiter.rememberedSessions()).isLessThanOrEqualTo(Limiter.MAX_ENTRIES + 100L);
     assertThat(output.getAll()).contains("(sessions;");
+  }
+
+  private static KnownDevices.Device device(String id) {
+    return new KnownDevices.Device(1, id, new byte[0], new byte[0]);
+  }
+
+  @Test
+  @ExtendWith(OutputCaptureExtension.class)
+  void theNumberOfRememberedDeviceCookiesIsBoundedToo(CapturedOutput output) throws Exception {
+    for (int id = 0; id < Limiter.MAX_DEVICES * 2; id++) {
+      limiter.tryTakeDevice(device("cookie-" + id));
+    }
+    Thread.sleep(300);
+    assertThat(limiter.rememberedDevices()).isLessThanOrEqualTo(Limiter.MAX_DEVICES + 100L);
+    assertThat(output.getAll()).contains("(device cookies;").doesNotContain("cookie-");
+  }
+
+  // ----- sign-ins with a device cookie: one limit per cookie, one for all cookies of the account -----
+
+  private static final int PER_COOKIE = LimitProps.defaults().deviceSignIn().burst();
+  private static final int PER_ACCOUNT = LimitProps.defaults().accountSignIn().burst();
+
+  private int allowedOfDevice(String id, int tries) {
+    int n = 0;
+    for (int i = 0; i < tries; i++) {
+      n += limiter.tryTakeDeviceSignIn(device(id)).isZero() ? 1 : 0;
+    }
+    return n;
+  }
+
+  /** What the account has left, measured with cookies that have not been used yet. */
+  private int leftOfAccount() {
+    int n = 0;
+    while (limiter.tryTakeDeviceSignIn(device("unused-" + n)).isZero()) {
+      n++;
+    }
+    return n;
+  }
+
+  /** Otherwise one copied cookie could keep the owner's other devices from signing in. */
+  @Test
+  void beyondItsOwnLimitACookieTakesNothingFromItsAccount() {
+    assertThat(allowedOfDevice("a", 1000)).isEqualTo(PER_COOKIE);
+    assertThat(limiter.tryTakeDeviceSignIn(device("a"))).isEqualTo(Duration.ofSeconds(12)); // 5 a minute
+
+    assertThat(allowedOfDevice("b", 1)).isEqualTo(1);
+    assertThat(leftOfAccount()).isEqualTo(PER_ACCOUNT - PER_COOKIE - 1);
+  }
+
+  /** What the account refuses must not use up the cookie: it would be stopped for longer than the account. */
+  @Test
+  void aCookiePaysNothingWhenItsAccountHasNothingLeft() {
+    assertThat(leftOfAccount()).isEqualTo(PER_ACCOUNT);
+    assertThat(allowedOfDevice("a", 100)).isZero();
+
+    Rate account = LimitProps.defaults().accountSignIn();
+    clock.advance(account.per().multipliedBy(PER_COOKIE).dividedBy(account.refill())); // enough for all of one cookie
+    assertThat(allowedOfDevice("a", 100)).isEqualTo(PER_COOKIE);
+  }
+
+  @Test
+  void aSignInThatIsGivenBackCountsForNeither() {
+    for (int i = 0; i < 1000; i++) {
+      assertThat(limiter.tryTakeDeviceSignIn(device("a"))).isZero();
+      limiter.giveBackDeviceSignIn(device("a"));
+    }
+    assertThat(leftOfAccount()).isEqualTo(PER_ACCOUNT);
+    clock.advance(Duration.ofDays(1));
+    assertThat(allowedOfDevice("a", 100)).isEqualTo(PER_COOKIE); // never more than the burst
+  }
+
+  @Test
+  void parallelSignInsCannotTakeMoreThanTheCookieOrTheAccountHas() throws Exception {
+    var ofCookie = new AtomicInteger();
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      for (int i = 0; i < 1000; i++) {
+        pool.submit(() -> ofCookie.addAndGet(allowedOfDevice("a", 1)));
+      }
+    }
+    assertThat(ofCookie).hasValue(PER_COOKIE);
+
+    var ofOthers = new AtomicInteger();
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      for (int i = 0; i < 1000; i++) {
+        String id = "other-" + i;
+        pool.submit(() -> ofOthers.addAndGet(allowedOfDevice(id, 1)));
+      }
+    }
+    assertThat(ofOthers).hasValue(PER_ACCOUNT - PER_COOKIE);
+  }
+
+  /** All of one account, so only the cookies can be too many. */
+  @Test
+  @ExtendWith(OutputCaptureExtension.class)
+  void theNumberOfRememberedDeviceSignInsIsBoundedToo(CapturedOutput output) throws Exception {
+    for (int id = 0; id < Limiter.MAX_ENTRIES * 2; id++) {
+      limiter.tryTakeDeviceSignIn(device("cookie-" + id));
+    }
+    Thread.sleep(300);
+    assertThat(limiter.rememberedDeviceSignIns()).isLessThanOrEqualTo(Limiter.MAX_ENTRIES + 100L);
+    assertThat(output.getAll()).contains("(sign-ins of devices;").doesNotContain("cookie-");
+  }
+
+  /** Forgotten while the cookie is still valid, its attempts would start again. */
+  @Test
+  void aUsedUpDeviceCookieIsRememberedAsLongAsItCanLive() {
+    for (int i = 0; i < 20; i++) {
+      assertThat(limiter.tryTakeDevice(device("a"))).isTrue();
+    }
+    clock.advance(KnownDevices.LIFETIME.minusSeconds(1));
+    assertThat(limiter.isUsedUp(device("a"))).isTrue();
+    assertThat(limiter.tryTakeDevice(device("a"))).isFalse();
   }
 
   private int allowedOfSession(long sessionId, int tries) {
@@ -142,7 +254,7 @@ class LimiterTest {
     }
     assertThat(allowed).isEqualTo(300);
     assertThat(limiter.tryTakeAccount(1L)).isEqualTo(Duration.ofMillis(50)); // 1200 a minute
-    assertThat(limiter.tryTakeKnownDevice(1L)).as("signing in again").isZero();
+    assertThat(limiter.tryTakeDeviceSignIn(device("a"))).as("signing in again").isZero();
     assertThat(limiter.tryTakeAccount(2L)).as("another account").isZero();
   }
 

@@ -75,7 +75,7 @@ public class SecurityLog {
     /** A code that is missing here. */
     OTHER,
 
-    /** The pause after wrong passwords from this client for one e-mail address. */
+    /** The pause after wrong passwords from this client, or from its IPv6 network, for one e-mail address. */
     SIGN_IN_PAUSED,
     /** The budget of wrong passwords over all addresses is used up: looks like guessing across accounts. */
     WRONG_PASSWORD_LIMIT,

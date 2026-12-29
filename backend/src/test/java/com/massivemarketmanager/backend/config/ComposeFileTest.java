@@ -62,6 +62,16 @@ class ComposeFileTest {
       new Entry("services.app.environment", "APP_AUTH_PUBLIC_SIGN_UP", "closed"),
       new Entry("services.app-dev.environment", "APP_AUTH_PUBLIC_SIGN_UP", "${DEV_PUBLIC_SIGN_UP:-closed}"));
 
+  /** What both backends may set about mail: where it goes and with which account. */
+  private static final Pattern MAIL_ACCOUNT =
+      Pattern.compile("services\\.app(-dev)?\\.environment\\.SPRING_MAIL_(HOST|PORT|USERNAME|PASSWORD)");
+
+  /** Mailpit has no TLS and needs no account. */
+  private static final Set<Entry> MAIL_WITHOUT_TLS = Set.of(
+      new Entry("services.app-dev.environment", "SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH", "false"),
+      new Entry("services.app-dev.environment", "SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE", "false"),
+      new Entry("services.app-dev.environment", "SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_REQUIRED", "false"));
+
   private static final Entry AUTHENTICATION_TIMEOUT =
       new Entry("services.postgres.command[]", "authentication_timeout", "10s");
 
@@ -270,6 +280,15 @@ class ComposeFileTest {
     assertThat(entries()).filteredOn(e -> e.path().startsWith("services." + service + ".environment"))
         .isNotEmpty()
         .filteredOn(e -> OVERRIDES_SETTINGS.matcher(withoutSpelling(e.name())).matches()).isEmpty();
+  }
+
+  /** A variable from .env reaches a container only if it is listed here, so .env cannot switch TLS off for app. */
+  @Test
+  void onlyAppDevSendsMailWithoutTls() {
+    // In any service and whatever spelling: any other mail setting could weaken TLS or the check of the certificate.
+    assertThat(entries()).filteredOn(e -> withoutSpelling(e.text()).contains("SPRINGMAIL"))
+        .filteredOn(e -> !MAIL_ACCOUNT.matcher(e.toString()).matches())
+        .containsExactlyInAnyOrderElementsOf(MAIL_WITHOUT_TLS);
   }
 
   /** With the number of uses: a service that replaces its own by a literal value is noticed. */

@@ -80,8 +80,12 @@ class SecurityLogPostgresTest extends PostgresTestDatabase {
   private final List<String> secrets = new ArrayList<>(List.of(PASSWORD, WRONG));
 
   private MockHttpServletResponse send(MockHttpServletRequestBuilder request) throws Exception {
+    return send(CLIENT, request);
+  }
+
+  private MockHttpServletResponse send(String client, MockHttpServletRequestBuilder request) throws Exception {
     MvcResult result = mvc.perform(request.with(r -> {
-      r.setRemoteAddr(CLIENT);
+      r.setRemoteAddr(client);
       return r;
     })).andReturn();
     if (result.getRequest().isAsyncStarted()) {
@@ -180,5 +184,37 @@ class SecurityLogPostgresTest extends PostgresTestDatabase {
         line("TOKEN_REFRESH", "INVALID_REFRESH_TOKEN", user, firstSession),
         line("ACCESS_TOKEN_REJECTED", "SESSION_OVER", user, firstSession));
     assertThat(output.getAll()).contains("security-events").doesNotContain(secrets.toArray(String[]::new));
+  }
+
+  private MockHttpServletResponse signUp(String client, String email) throws Exception {
+    return send(client, post("/api/auth/sign-up").contentType(MediaType.APPLICATION_JSON)
+        .content("{\"email\":\"" + email + "\"}"));
+  }
+
+  /**
+   * #102: a flood from one client uses up neither the sign-ups of everyone nor the time of the worker. The
+   * settings are the real ones; without the limit per client, the overall limit would refuse the other client.
+   */
+  @Test
+  void duringAFloodOfSignUpsAnotherClientGetsItsLinkInTime() throws Exception {
+    for (int i = 0; i < 20; i++) {
+      worker.sendDue(); // what other classes have left in the shared database
+    }
+    String unique = System.nanoTime() + "@example.com";
+    int accepted = 0;
+    for (int i = 0; i < 100; i++) {
+      accepted += signUp("198.51.100.1", "flood-" + i + "-" + unique).getStatus() == 202 ? 1 : 0;
+    }
+
+    assertThat(signUp("198.51.100.2", "in-time-" + unique).getStatus()).isEqualTo(202);
+    for (int i = 0; i < 3; i++) { // in production one run every two seconds; the link is valid for hours
+      worker.sendDue();
+    }
+
+    var link = ArgumentCaptor.forClass(String.class);
+    verify(mail).sendEmailVerification(eq("in-time-" + unique), link.capture());
+    assertThat(send("198.51.100.2", post("/api/auth/verify/check").contentType(MediaType.APPLICATION_JSON)
+        .content("{\"token\":\"" + link.getValue() + "\"}")).getStatus()).isEqualTo(204);
+    assertThat(accepted).as("sign-ups of the flood").isEqualTo(5);
   }
 }

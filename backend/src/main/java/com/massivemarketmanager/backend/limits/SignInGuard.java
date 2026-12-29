@@ -26,12 +26,18 @@ import org.springframework.stereotype.Component;
  *
  * <ul>
  *   <li>Client and address together: some free attempts, then growing pauses, up to a day.</li>
- *   <li>Client over all addresses: a budget of wrong passwords. Checked second, so a forgotten script
+ *   <li>The same for a whole IPv6 network (/48) and the address, with four times the free attempts: one
+ *       customer can have 65,536 clients. Accepted trade-off: others in the network can keep a new device of
+ *       the owner waiting, like others behind the same IPv4 address.</li>
+ *   <li>Client over all addresses: a budget of wrong passwords. Checked last, so a forgotten script
  *       with one wrong password cannot use up the budget of a whole office.</li>
- *   <li>A device that signed in to the account before is exempt from both, and from the limits of its
- *       network address (RequestLimitFilter); it has a limit of its own. Otherwise a neighbour
- *       behind the same address could lock the owner out (no lockout by others, decision D10).</li>
+ *   <li>A device that signed in to the account before is exempt from all of these, and from the limits of
+ *       its network address (RequestLimitFilter); it has limits of its own. Otherwise a neighbour
+ *       behind the same address could lock the owner out (no lockout by others, decision D10). After too
+ *       many wrong passwords with its cookie it counts like any other client: whoever uses the browser
+ *       could otherwise go on guessing without pauses for as long as the cookie lives.</li>
  * </ul>
+ * What one of them refuses does not count in the others.
  * E-mail addresses without an account are counted exactly like those with one. No address is stored: the
  * keys are HMACs with a random key that exists only in memory.
  *
@@ -56,10 +62,12 @@ public class SignInGuard {
   private final ThrottledWarning paused = new ThrottledWarning(log, "Sign-in paused after repeated wrong passwords");
 
   /**
-   * @param last  time of the last attempt (System.nanoTime)
-   * @param pause how long after it the next one is allowed, 0 = at once
+   * @param last       time of the last attempt (System.nanoTime)
+   * @param pause      how long after it the next one is allowed, 0 = at once
+   * @param attempt    the last attempt, null once it was given back; only {@link #undoInNetwork} needs this
+   * @param beforeLast time of the attempt before it, for the same reason
    */
-  private record State(int attempts, long last, long pause) {
+  private record State(int attempts, long last, long pause, Object attempt, long beforeLast) {
   }
 
   @Autowired
@@ -87,22 +95,31 @@ public class SignInGuard {
     void undo();
   }
 
-  /** An attempt from a device the account knows; RequestLimitFilter has already counted it. */
-  public Attempt startKnown(long accountId) {
+  /**
+   * An attempt from a device the account knows; RequestLimitFilter has already counted the sign-in for the
+   * cookie and the account. Here it counts as a possible wrong password of the cookie. If parallel requests
+   * have just used those up, it is an ordinary attempt: the client pays, and the other two get theirs back.
+   */
+  public Attempt startKnown(KnownDevices.Device device, String client, String email) {
+    if (!limiter.tryTakeDevice(device)) {
+      limiter.giveBackDeviceSignIn(device);
+      return start(client, email, false);
+    }
     return new Attempt() {
       @Override
       public void succeeded(Long id) {
-        // its own limit simply fills up again
+        limiter.giveBackDevice(device); // the limits of the cookie and the account simply fill up again
       }
 
       @Override
       public void undo() {
-        limiter.giveBackKnownDevice(accountId);
+        limiter.giveBackDevice(device);
+        limiter.giveBackDeviceSignIn(device);
       }
     };
   }
 
-  /** Clients and addresses remembered at the moment. */
+  /** Clients and networks, each with an address, remembered at the moment. */
   long rememberedPairs() {
     return pairs.estimatedSize();
   }
@@ -122,7 +139,16 @@ public class SignInGuard {
     }
     boolean unknownClient = client.equals(ClientAddress.UNKNOWN);
     String pair = pairKey(client, email);
-    Duration pause = startPair(pair, unknownClient);
+    String network = ClientAddress.networkOf(client);
+    String networkPair = network == null ? null : pairKey(network, email);
+    var attempt = new Object();
+    Duration pause = startPair(pair, attempt, props.freeAttempts(), unknownClient);
+    if (pause.isZero() && networkPair != null) {
+      pause = startPair(networkPair, attempt, freeAttemptsOfNetwork(), false);
+      if (!pause.isZero()) {
+        undoPair(pair);
+      }
+    }
     if (!pause.isZero()) {
       // Costs nothing here, so it must not cost the others behind this address anything either: a
       // forgotten script would otherwise use up the sign-ins of a whole office.
@@ -133,6 +159,7 @@ public class SignInGuard {
       Duration wait = limiter.tryTake(client, Limit.FAILED_SIGN_IN);
       if (!wait.isZero()) {
         undoPair(pair);
+        undoInNetwork(networkPair, attempt);
         throw new SignInRefusedException(wait, Reason.WRONG_PASSWORD_LIMIT);
       }
     }
@@ -140,6 +167,8 @@ public class SignInGuard {
       @Override
       public void succeeded(Long accountId) {
         pairs.invalidate(pair);
+        // Not reset: the owner's sign-in says nothing about the wrong passwords of the others.
+        undoInNetwork(networkPair, attempt);
         if (!unknownClient && limiter.mayRefund(accountId)) {
           limiter.giveBack(client, Limit.FAILED_SIGN_IN);
         }
@@ -148,6 +177,7 @@ public class SignInGuard {
       @Override
       public void undo() {
         undoPair(pair);
+        undoInNetwork(networkPair, attempt);
         if (!unknownClient) {
           limiter.giveBack(client, Limit.FAILED_SIGN_IN);
         }
@@ -155,18 +185,23 @@ public class SignInGuard {
     };
   }
 
-  private Duration startPair(String pair, boolean unknownClient) {
+  private int freeAttemptsOfNetwork() {
+    return 4 * props.freeAttempts(); // the factor of a network everywhere, see ClientAddress
+  }
+
+  private Duration startPair(String pair, Object attempt, int freeAttempts, boolean unknownClient) {
     long now = nanoTime.getAsLong();
     var wait = new AtomicReference<>(Duration.ZERO);
     State after = pairs.asMap().compute(pair, (_, old) -> {
-      State state = old == null || now - old.last() >= props.forgetAfter().toNanos() ? new State(0, now, 0) : old;
+      State state = old == null || now - old.last() >= props.forgetAfter().toNanos()
+          ? new State(0, now, 0, null, now) : old;
       long left = state.pause() - (now - state.last());
       if (left > 0) {
         wait.set(Duration.ofNanos(left));
         return state; // asking during a pause does not make it longer
       }
       int attempts = state.attempts() + 1;
-      return new State(attempts, now, attempts < props.freeAttempts() ? 0 : pause(attempts, unknownClient).toNanos());
+      return new State(attempts, now, pause(attempts, freeAttempts, unknownClient).toNanos(), attempt, state.last());
     });
     if (wait.get().isZero() && after.pause() > 0) {
       paused.occurred("for " + Duration.ofNanos(after.pause()).toMinutes() + " min");
@@ -174,15 +209,43 @@ public class SignInGuard {
     return wait.get();
   }
 
-  private Duration pause(int attempts, boolean unknownClient) {
-    int step = Math.min(attempts - props.freeAttempts(), props.pauses().size() - 1);
+  private Duration pause(int attempts, int freeAttempts, boolean unknownClient) {
+    if (attempts < freeAttempts) {
+      return Duration.ZERO;
+    }
+    int step = Math.min(attempts - freeAttempts, props.pauses().size() - 1);
     Duration pause = props.pauses().get(step);
     return unknownClient && pause.compareTo(LONGEST_PAUSE_OF_UNKNOWN_CLIENTS) > 0 ? LONGEST_PAUSE_OF_UNKNOWN_CLIENTS : pause;
   }
 
   private void undoPair(String pair) {
     pairs.asMap().computeIfPresent(pair, (_, state) ->
-        state.attempts() <= 1 ? null : new State(state.attempts() - 1, state.last(), 0));
+        state.attempts() <= 1 ? null : new State(state.attempts() - 1, state.last(), 0, null, state.last()));
+  }
+
+  /**
+   * As if this attempt had never been made. Many clients count here at once, so unlike undoPair it ends only
+   * the attempt's own pause, not one that somebody else's attempt has started meanwhile. That one becomes as
+   * long as it would have been without this attempt. Nor does it delay {@code forgetAfter}: otherwise the
+   * wrong passwords of a network from which the owner signs in every day would add up for ever.
+   *
+   * @param networkPair null if the client is in no IPv6 network
+   */
+  private void undoInNetwork(String networkPair, Object attempt) {
+    if (networkPair == null) {
+      return;
+    }
+    pairs.asMap().computeIfPresent(networkPair, (_, state) -> {
+      int attempts = state.attempts() - 1;
+      if (attempts <= 0) {
+        return null;
+      }
+      if (state.attempt() == attempt) { // the pause before it was over, or it would not have started
+        return new State(attempts, state.beforeLast(), 0, null, state.beforeLast());
+      }
+      long pause = state.pause() == 0 ? 0 : pause(attempts, freeAttemptsOfNetwork(), false).toNanos();
+      return new State(attempts, state.last(), pause, state.attempt(), state.beforeLast());
+    });
   }
 
   private String pairKey(String client, String email) {
