@@ -10,12 +10,36 @@
 # bypass row security, run server programs or read and write server files.
 set -eu
 
-: "${DB_OWNER_USER:?}" "${DB_OWNER_PASSWORD:?}" "${DB_APP_USER:?}" "${DB_APP_PASSWORD:?}"
+# After a failure Docker starts the container again, but the image finds a database and skips this
+# script: nothing repairs the volume, and only the healthcheck keeps it from being used. If the image
+# sources this file (it does so when the file is not executable), exit ends the entrypoint, too.
+fail() {
+  echo "01-roles.sh: $1. The database volume is INCOMPLETE, correcting .env alone does not repair it: see \"Roles\" in docs/backend/local_setup.md" >&2
+  exit 1
+}
 
-psql -v ON_ERROR_STOP=1 --no-psqlrc --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
-  --set=db="$POSTGRES_DB" \
-  --set=owner="$DB_OWNER_USER" --set=owner_pw="$DB_OWNER_PASSWORD" \
-  --set=app="$DB_APP_USER" --set=app_pw="$DB_APP_PASSWORD" <<'SQL'
+[ -n "${DB_OWNER_USER:-}" ] && [ -n "${DB_OWNER_PASSWORD:-}" ] \
+  && [ -n "${DB_APP_USER:-}" ] && [ -n "${DB_APP_PASSWORD:-}" ] \
+  || fail "DB_OWNER_USER, DB_OWNER_PASSWORD, DB_APP_USER and DB_APP_PASSWORD must be set"
+
+if [ "$POSTGRES_USER" = "$DB_OWNER_USER" ] || [ "$POSTGRES_USER" = "$DB_APP_USER" ] \
+  || [ "$DB_OWNER_USER" = "$DB_APP_USER" ]; then
+  fail "POSTGRES_USER, DB_OWNER_USER and DB_APP_USER must be three different names"
+fi
+
+# One transaction: the roles exist only if everything succeeded. No password as an argument: every user
+# of the host can read those. VERBOSITY: otherwise psql can quote the line of a failed statement.
+psql --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse --no-psqlrc --single-transaction --file=- \
+  --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL' || fail "a statement failed, see the ERROR above"
+-- Otherwise the server logs a failed statement in full, with the password.
+SET log_min_error_statement = panic;
+
+\getenv db POSTGRES_DB
+\getenv owner DB_OWNER_USER
+\getenv owner_pw DB_OWNER_PASSWORD
+\getenv app DB_APP_USER
+\getenv app_pw DB_APP_PASSWORD
+
 -- Network logins are allowed only for members of this group (see pg_hba.conf).
 CREATE ROLE mmm_network_login NOLOGIN;
 

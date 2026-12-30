@@ -350,8 +350,10 @@ class ComposeFileTest {
     assertThat(references()).filteredOn(r -> SECRET_NAME.matcher(r.variable()).find())
         .isNotEmpty()
         .filteredOn(r -> !":?".equals(r.operator())).as("secret that is not required").isEmpty();
+    // "$${NAME}" alone is no literal value: the shell in the container reads it from the environment.
     assertThat(entries())
-        .filteredOn(e -> LITERAL_CREDENTIAL.matcher(REQUIRED.matcher(e.text()).replaceAll("")).find())
+        .filteredOn(e -> LITERAL_CREDENTIAL.matcher(REQUIRED.matcher(e.text()).replaceAll("")
+            .replaceAll("\"\\$\\$\\{\\w+}\"", "")).find())
         .as("credential inside a value").isEmpty();
   }
 

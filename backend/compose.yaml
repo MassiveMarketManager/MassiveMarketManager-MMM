@@ -71,8 +71,12 @@ services:
       - mmm_pgdata:/var/lib/postgresql/data
       - ./ops/db/init:/docker-entrypoint-initdb.d:ro
       - ./ops/db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    # A real login as the application role, which pg_isready does not try: unhealthy while the first
+    # initialization runs (its server has no network), and for good if it failed (01-roles.sh). Not as
+    # the superuser: pg_hba.conf rejects it over the network, and every attempt would be logged.
+    # exec: on a timeout Docker then ends psql itself, not only the shell around it.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test: ["CMD-SHELL", "export PGCONNECT_TIMEOUT=3 PGPASSWORD=\"$${DB_APP_PASSWORD}\" && exec psql -X -w -h 127.0.0.1 -U \"$${DB_APP_USER}\" -d \"$${POSTGRES_DB}\" -c 'SELECT 1'"]
       interval: 10s
       timeout: 5s
       retries: 5

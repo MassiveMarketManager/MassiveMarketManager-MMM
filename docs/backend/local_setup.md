@@ -109,7 +109,24 @@ What to do:
 - The `migrate` service connects as `DB_OWNER_USER`.
 - The superuser `POSTGRES_USER` cannot log in over the network.
 
-The roles are created by `backend/ops/db/init`, and only when the data volume is empty.
+The roles are created by `backend/ops/db/init`, and only when the data volume is empty. `POSTGRES_USER`, `DB_OWNER_USER` and `DB_APP_USER` must be three different names.
+
+If this first initialization fails, the volume stays incomplete: `mmm_postgres` becomes `unhealthy`, and neither `migrate` nor the backend starts. `docker logs mmm_postgres` then contains a line with `The database volume is INCOMPLETE`, and the reason stands above it or in the line itself. The line is missing if the initialization was interrupted, or if the container was created again since then, for example after a change of `backend/.env`. Correcting `backend/.env` alone does not help, because the initialization does not run a second time.
+
+Create the volume again, but **only if the database is new and still empty, because this deletes all its data**:
+
+1. Check that the database is empty. The names and the password are those the volume was created with:
+
+   ```bash
+   docker exec -it mmm_postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB> -c "SELECT count(*) FROM pg_stat_user_tables"
+   ```
+
+   Go on only if the result is `0`. With any other number, or if the command fails, do not delete the volume.
+2. Correct `backend/.env`.
+3. Run `docker compose --profile dev down -v` in `backend` (in production `--profile prod`). This deletes the volume.
+4. Start the backend again.
+
+If the database already contains data, do not delete the volume. `mmm_postgres` is also `unhealthy` if `DB_APP_USER` or `DB_APP_PASSWORD` in `backend/.env` no longer matches the database: put the old value back.
 
 ## Migrations
 
