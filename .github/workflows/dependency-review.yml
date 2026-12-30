@@ -2,14 +2,15 @@ name: Dependency review
 
 # Fails a pull request that adds or updates a dependency with a known vulnerability, before it is
 # merged (Dependabot alerts only appear after the merge into dev). Covers what the dependency graph
-# sees on the pull request: npm lockfiles fully; Maven only the dependencies declared in pom.xml,
+# sees on the pull request: npm lockfiles fully, with the packages used only for development, because
+# they build and check the page; Maven only the dependencies declared in pom.xml,
 # not the transitive ones (those are covered by dependency-submission.yml after the merge).
 #
 # Keep this file identical on every long-lived branch.
 
 on:
   pull_request:
-    branches: [ "dev", "feature/*", "hotfix-*", "release-*" ]
+    branches: [ "dev", "feature/*", "hotfix-*", "release-*", "main" ]
 
 permissions: {}
 
@@ -27,5 +28,7 @@ jobs:
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: low
+          # The default is only "runtime".
+          fail-on-scopes: runtime, development, unknown
           comment-summary-in-pr: never
           show-patched-versions: true
