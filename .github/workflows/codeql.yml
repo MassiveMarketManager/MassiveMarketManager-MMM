@@ -18,9 +18,9 @@ name: CodeQL
 on:
   pull_request:
     # Same branch patterns as the "CodeQL required" ruleset, so the required check always reports.
-    branches: [ "dev", "feature/*", "hotfix-*", "release-*" ]
+    branches: [ "dev", "feature/*", "hotfix-*", "release-*", "main" ]
   push:
-    branches: [ "dev" ]
+    branches: [ "dev", "main" ]
   schedule:
     - cron: "17 3 * * 1"   # weekly full scan of the default branch
 
@@ -28,7 +28,7 @@ permissions: {}
 
 concurrency:
   group: codeql-${{ github.ref }}
-  # Only superseded PR runs are cancelled: a cancelled run on dev uploads a failed analysis.
+  # Only superseded PR runs are cancelled: a cancelled run on a branch uploads a failed analysis.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
