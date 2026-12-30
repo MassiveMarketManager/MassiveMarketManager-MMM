@@ -2,6 +2,22 @@
 
 The first steps are in the [quick start](../../README.md#quick-start).
 
+## Docker version
+
+You need Docker Engine 29.10.2 or newer. Install newer security releases when they appear. This command shows the version of the server:
+
+```bash
+docker version --format '{{.Server.Version}}'
+```
+
+Docker Desktop has its own version number. What counts is the version of the server.
+
+Do not use an older version:
+
+- Before 28.0.0, computers in the same network segment could reach ports published on `127.0.0.1`, where Compose publishes the API and Mailpit. 28.3.3 fixed a similar error after a reload of firewalld (CVE-2025-54388).
+- 28.5.2 fixed three errors in runc that allow a way out of a container (CVE-2025-31133, CVE-2025-52565, CVE-2025-52881).
+- 29.10.2 contains further security fixes.
+
 ## Only through Compose
 
 The backend runs only through Compose. PostgreSQL publishes no port on the host. Starting the backend with `./mvnw spring-boot:run` or from the IDE is not supported.
@@ -93,7 +109,24 @@ What to do:
 - The `migrate` service connects as `DB_OWNER_USER`.
 - The superuser `POSTGRES_USER` cannot log in over the network.
 
-The roles are created by `backend/ops/db/init`, and only when the data volume is empty.
+The roles are created by `backend/ops/db/init`, and only when the data volume is empty. `POSTGRES_USER`, `DB_OWNER_USER` and `DB_APP_USER` must be three different names.
+
+If this first initialization fails, the volume stays incomplete: `mmm_postgres` becomes `unhealthy`, and neither `migrate` nor the backend starts. `docker logs mmm_postgres` then contains a line with `The database volume is INCOMPLETE`, and the reason stands above it or in the line itself. The line is missing if the initialization was interrupted, or if the container was created again since then, for example after a change of `backend/.env`. Correcting `backend/.env` alone does not help, because the initialization does not run a second time.
+
+Create the volume again, but **only if the database is new and still empty, because this deletes all its data**:
+
+1. Check that the database is empty. The names and the password are those the volume was created with:
+
+   ```bash
+   docker exec -it mmm_postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB> -c "SELECT count(*) FROM pg_stat_user_tables"
+   ```
+
+   Go on only if the result is `0`. With any other number, or if the command fails, do not delete the volume.
+2. Correct `backend/.env`.
+3. Run `docker compose --profile dev down -v` in `backend` (in production `--profile prod`). This deletes the volume.
+4. Start the backend again.
+
+If the database already contains data, do not delete the volume. `mmm_postgres` is also `unhealthy` if `DB_APP_USER` or `DB_APP_PASSWORD` in `backend/.env` no longer matches the database: put the old value back.
 
 ## Migrations
 
