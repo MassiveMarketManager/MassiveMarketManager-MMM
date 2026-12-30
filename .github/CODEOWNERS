@@ -6,13 +6,17 @@
 
 # Instructions for contributors and AI agents
 /CONTRIBUTING.md                                            @MassiveMarketManager/maintainers
-/AGENTS.md                                                  @MassiveMarketManager/maintainers
+AGENTS.md                                                   @MassiveMarketManager/maintainers
+CLAUDE.md                                                   @MassiveMarketManager/maintainers
+.claude/                                                    @MassiveMarketManager/maintainers
+.mcp.json                                                   @MassiveMarketManager/maintainers
 
 # Deployment and infrastructure
 /backend/*compose*.y*ml                                     @MassiveMarketManager/maintainers
 /backend/ops/                                               @MassiveMarketManager/maintainers
 /backend/env.example                                        @MassiveMarketManager/maintainers
 Dockerfile*                                                 @MassiveMarketManager/maintainers
+.dockerignore                                               @MassiveMarketManager/maintainers
 
 # Build tooling and dependencies
 /backend/pom.xml                                            @MassiveMarketManager/maintainers
@@ -21,9 +25,17 @@ Dockerfile*                                                 @MassiveMarketManage
 /backend/.mvn/                                              @MassiveMarketManager/maintainers
 package.json                                                @MassiveMarketManager/maintainers
 package-lock.json                                           @MassiveMarketManager/maintainers
+npm-shrinkwrap.json                                         @MassiveMarketManager/maintainers
+.npmrc                                                      @MassiveMarketManager/maintainers
+.nvmrc                                                      @MassiveMarketManager/maintainers
+.gitattributes                                              @MassiveMarketManager/maintainers
+.gitignore                                                  @MassiveMarketManager/maintainers
+.env*                                                       @MassiveMarketManager/maintainers
 
 # Security configuration, authentication, accounts, request limits, error answers, encryption of
-# wallet keys, database schema
+# wallet keys, start of the application, all resources (settings, database schema, code registered in
+# META-INF)
+/backend/src/main/java/com/massivemarketmanager/backend/*.java      @MassiveMarketManager/maintainers
 /backend/src/main/java/com/massivemarketmanager/backend/config/     @MassiveMarketManager/maintainers
 /backend/src/main/java/com/massivemarketmanager/backend/security/   @MassiveMarketManager/maintainers
 /backend/src/main/java/com/massivemarketmanager/backend/auth/       @MassiveMarketManager/maintainers
@@ -31,11 +43,21 @@ package-lock.json                                           @MassiveMarketManage
 /backend/src/main/java/com/massivemarketmanager/backend/encryption/ @MassiveMarketManager/maintainers
 /backend/src/main/java/com/massivemarketmanager/backend/user/       @MassiveMarketManager/maintainers
 /backend/src/main/java/com/massivemarketmanager/backend/exception/  @MassiveMarketManager/maintainers
-/backend/src/main/resources/application*.properties                 @MassiveMarketManager/maintainers
-/backend/src/main/resources/invitations.properties                  @MassiveMarketManager/maintainers
-/backend/src/main/resources/META-INF/spring.factories               @MassiveMarketManager/maintainers
-/backend/src/main/resources/db/migration/                           @MassiveMarketManager/maintainers
-/backend/src/main/resources/passwords/                              @MassiveMarketManager/maintainers
+/backend/src/main/resources/                                        @MassiveMarketManager/maintainers
+
+# Sign-in and session of the website, build of the page, rule against tokens in the browser storage
+/frontend/src/lib/                                          @MassiveMarketManager/maintainers
+/frontend/src/context/                                      @MassiveMarketManager/maintainers
+/frontend/src/components/auth/                              @MassiveMarketManager/maintainers
+/frontend/src/components/ProtectedRoute.jsx                 @MassiveMarketManager/maintainers
+/frontend/src/App.jsx                                       @MassiveMarketManager/maintainers
+/frontend/src/main.jsx                                      @MassiveMarketManager/maintainers
+/frontend/src/pages/Auth.jsx                                @MassiveMarketManager/maintainers
+/frontend/src/components/dashboard/base/nav-user.jsx        @MassiveMarketManager/maintainers
+/frontend/index.html                                        @MassiveMarketManager/maintainers
+/frontend/vite.config.js                                    @MassiveMarketManager/maintainers
+/frontend/eslint.config.js                                  @MassiveMarketManager/maintainers
 
 # Tests: they guard the security settings above, a weaker test would let a weaker setting through
 /backend/src/test/                                          @MassiveMarketManager/maintainers
+/frontend/test/                                             @MassiveMarketManager/maintainers
