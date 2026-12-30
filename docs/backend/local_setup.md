@@ -2,6 +2,22 @@
 
 The first steps are in the [quick start](../../README.md#quick-start).
 
+## Docker version
+
+You need Docker Engine 29.10.2 or newer. Install newer security releases when they appear. This command shows the version of the server:
+
+```bash
+docker version --format '{{.Server.Version}}'
+```
+
+Docker Desktop has its own version number. What counts is the version of the server.
+
+Do not use an older version:
+
+- Before 28.0.0, computers in the same network segment could reach ports published on `127.0.0.1`, where Compose publishes the API and Mailpit. 28.3.3 fixed a similar error after a reload of firewalld (CVE-2025-54388).
+- 28.5.2 fixed three errors in runc that allow a way out of a container (CVE-2025-31133, CVE-2025-52565, CVE-2025-52881).
+- 29.10.2 contains further security fixes.
+
 ## Only through Compose
 
 The backend runs only through Compose. PostgreSQL publishes no port on the host. Starting the backend with `./mvnw spring-boot:run` or from the IDE is not supported.

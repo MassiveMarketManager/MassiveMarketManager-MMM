@@ -319,7 +319,9 @@ networks:
         - subnet: 10.231.7.0/24
           gateway: 10.231.7.1
   # PostgreSQL, the migrate service and the invitations command only; internal: no route to the internet.
-  # Requires Docker >= 26.0: older versions forwarded DNS from internal networks (CVE-2024-29018).
+  # Requires Docker Engine >= 29.10.2. Older versions miss security fixes, among them: ports on 127.0.0.1
+  # reachable from the same network segment (before 28.0.0), ways out of a container (runc, before
+  # 28.5.2) and DNS forwarded from internal networks (before 26.0, CVE-2024-29018).
   db_migrate:
     name: mmm_db_migrate
     driver: bridge
