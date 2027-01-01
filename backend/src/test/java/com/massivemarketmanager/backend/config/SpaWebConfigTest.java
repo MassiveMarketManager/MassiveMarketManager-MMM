@@ -97,6 +97,23 @@ class SpaWebConfigTest {
     });
   }
 
+  /**
+   * After a rollback the browser has a newer page than the server. "Not modified" would make it keep that page, whose
+   * scripts the server does not have, and with it the older answer headers.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"/index.html", "/auth/verify"})
+  void aNewerPageInTheBrowserIsReplaced(String path) {
+    run((mvc, context) -> {
+      var response = mvc.perform(get(path)
+          .header("If-Modified-Since", "Fri, 01 Jan 2100 00:00:00 GMT")).andReturn().getResponse();
+
+      assertThat(response.getStatus()).isEqualTo(200);
+      assertThat(response.getContentAsString()).isEqualTo("the page");
+      assertThat(response.getHeader("Last-Modified")).isNull();
+    });
+  }
+
   @Test
   void aMissingAssetIsNotAnsweredWithThePage() {
     run((mvc, context) -> assertThat(answer(mvc, "/assets/missing.js", "identity").getStatus()).isEqualTo(404));
