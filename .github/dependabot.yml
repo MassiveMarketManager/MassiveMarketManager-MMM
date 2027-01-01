@@ -14,15 +14,27 @@ updates:
     open-pull-requests-limit: 5
     commit-message: { prefix: "chore(deps-backend)" }
 
+  # Base images in the Dockerfile are pinned by tag and digest: Maven, Java, Node and Flyway.
+  # A release is proposed only after it has been out for three days.
   - package-ecosystem: "docker"
     directory: "/backend"
     schedule: { interval: "weekly" }
     target-branch: "feature/backend"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 4
+    cooldown: { default-days: 3 }
     commit-message: { prefix: "chore(deps-docker)" }
 
-  # Images in compose.yaml are pinned by tag and digest; Dependabot keeps the pins up to date.
-  # A release is proposed only after it has been out for three days.
+  # The scanner that checks our images in CI. An entry of its own: it never waits for the other images.
+  - package-ecosystem: "docker"
+    directory: "/backend/ops/scan"
+    schedule: { interval: "weekly" }
+    target-branch: "feature/backend"
+    open-pull-requests-limit: 1
+    cooldown: { default-days: 3 }
+    commit-message: { prefix: "chore(deps-docker)" }
+
+  # Images in compose.yaml are pinned by tag and digest; Dependabot keeps the pins up to date,
+  # also only after three days.
   - package-ecosystem: "docker-compose"
     directory: "/backend"
     schedule: { interval: "weekly" }
