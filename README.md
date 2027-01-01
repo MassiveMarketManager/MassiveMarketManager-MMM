@@ -62,6 +62,7 @@ More about the setup:
 
 - [Invitations](docs/backend/invitations.md): how to create the first account
 - [Local setup](docs/backend/local_setup.md): Compose, database, roles and migrations
+- [Releases](docs/backend/releases.md): how the images of a release are built, checked and started
 - [CONTRIBUTING.md](CONTRIBUTING.md): frontend, tests, branches and pull requests
 
 ## Security

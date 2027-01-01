@@ -1,5 +1,8 @@
 # Local development:  docker compose --profile dev up --build
-# Production:         docker compose --profile prod up -d --build
+# Production:         docker compose --profile prod up -d
+#
+# Production builds nothing: it runs the two images that CI built, scanned and published for a release
+# (docs/backend/releases.md). .env names them by digest, so the host runs exactly what was checked.
 #
 # Every credential comes from .env (see env.example)
 
@@ -9,6 +12,36 @@ x-logging: &logging
   options:
     max-size: "50m"
     max-file: "5"
+
+# Applies the Flyway migrations as the schema owner, then exits; the application starts only after
+# it has succeeded and never gets the owner credentials. Its only network is internal: no internet.
+x-migrate: &migrate
+  logging: *logging
+  depends_on:
+    postgres: { condition: service_healthy }
+  command: ["migrate"]
+  environment:
+    FLYWAY_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+    FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+    FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+    FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    # afterMigrate.sql takes rights from the application role (flyway_schema_history, security_events)
+    FLYWAY_PLACEHOLDERS_APP_ROLE: ${DB_APP_USER:?set DB_APP_USER in .env}
+    FLYWAY_CLEAN_DISABLED: "true"
+    FLYWAY_VALIDATE_MIGRATION_NAMING: "true"
+    FLYWAY_REPORT_ENABLED: "false"
+    REDGATE_DISABLE_TELEMETRY: "true"
+    TZ: ${TZ:-UTC}
+  read_only: true
+  tmpfs: [ "/tmp:size=64m,noexec,nosuid,nodev" ]
+  cap_drop: [ ALL ]
+  security_opt: [ "no-new-privileges:true" ]
+  mem_limit: 512m
+  memswap_limit: 512m
+  pids_limit: 256
+  ulimits: { core: 0 }
+  restart: "no"
+  networks: [ db_migrate ]
 
 services:
   postgres:
@@ -84,39 +117,20 @@ services:
       - backend_mmm_net
       - db_migrate
 
-  # Applies the Flyway migrations as the schema owner, then exits; the application starts only after
-  # it has succeeded and never gets the owner credentials. Its only network is internal: no internet.
+  # -------- MIGRATIONS (x-migrate) --------
   migrate:
-    logging: *logging
+    <<: *migrate
+    image: ghcr.io/massivemarketmanager/massivemarketmanager-migrate@${MIGRATE_IMAGE_DIGEST:-MIGRATE_IMAGE_DIGEST-is-missing-in-.env}
+    container_name: mmm_migrate
+    profiles: ["prod"]
+
+  migrate-dev:
+    <<: *migrate
     build:
       context: .
       target: migrate
-    container_name: mmm_migrate
-    depends_on:
-      postgres: { condition: service_healthy }
-    command: ["migrate"]
-    environment:
-      FLYWAY_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-      FLYWAY_USER: ${DB_OWNER_USER:?set DB_OWNER_USER in .env}
-      FLYWAY_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
-      FLYWAY_LOCATIONS: filesystem:/flyway/sql
-      # afterMigrate.sql takes rights from the application role (flyway_schema_history, security_events)
-      FLYWAY_PLACEHOLDERS_APP_ROLE: ${DB_APP_USER:?set DB_APP_USER in .env}
-      FLYWAY_CLEAN_DISABLED: "true"
-      FLYWAY_VALIDATE_MIGRATION_NAMING: "true"
-      FLYWAY_REPORT_ENABLED: "false"
-      REDGATE_DISABLE_TELEMETRY: "true"
-      TZ: ${TZ:-UTC}
-    read_only: true
-    tmpfs: [ "/tmp:size=64m,noexec,nosuid,nodev" ]
-    cap_drop: [ ALL ]
-    security_opt: [ "no-new-privileges:true" ]
-    mem_limit: 512m
-    memswap_limit: 512m
-    pids_limit: 256
-    ulimits: { core: 0 }
-    restart: "no"
-    networks: [ db_migrate ]
+    container_name: mmm_migrate_dev
+    profiles: ["dev"]
 
   # -------- DEV (never started by the prod profile) --------
   # Catches all mail of the dev backend; nothing is relayed outside. Web UI: http://127.0.0.1:8025
@@ -177,7 +191,7 @@ services:
     restart: on-failure:5
     depends_on:
       postgres: { condition: service_healthy }
-      migrate: { condition: service_completed_successfully }
+      migrate-dev: { condition: service_completed_successfully }
       mailpit: { condition: service_healthy }
     environment:
       SPRING_APPLICATION_NAME: MassiveMarketManager
@@ -223,9 +237,8 @@ services:
   # -------- PROD --------
   app:
     logging: *logging
-    build:
-      context: .
-      target: runtime
+    # @ and no default that exists: without a digest, or with a tag instead, Compose stops with an error.
+    image: ghcr.io/massivemarketmanager/massivemarketmanager-backend@${APP_IMAGE_DIGEST:-APP_IMAGE_DIGEST-is-missing-in-.env}
     container_name: mmm_backend
     profiles: ["prod"]
     read_only: true
