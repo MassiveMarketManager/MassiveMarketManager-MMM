@@ -2,8 +2,8 @@ name: Frontend CI
 
 on:
   pull_request:
-    branches: [ "feature/frontend", "dev", "hotfix-*", "release-*" ]
-    # The branches where frontend_lint_build is a required check (main holds no frontend code).
+    branches: [ "feature/frontend", "dev", "hotfix-*", "release-*", "main" ]
+    # The branches where frontend_lint_build is a required check.
     # No paths filter: the check must report on every PR into these branches. The changes job
     # skips it when frontend/ is untouched; a skipped job counts as passed.
 
@@ -39,6 +39,11 @@ jobs:
           fi
           # previous_filename: a file moved out of frontend/ is a frontend change too.
           if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The number above is not 0 for a pull request with changes: an empty list is not an answer.
+          if [ -z "$files" ]; then
             echo "frontend=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
