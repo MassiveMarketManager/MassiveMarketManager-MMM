@@ -66,5 +66,6 @@ More about the setup:
 
 ## Security
 
+- Report a vulnerability privately, see the [security policy](.github/SECURITY.md).
 - Never commit private keys, passwords or other secrets.
 - API keys, seed phrases and other sensitive settings are passed through environment variables or a secret manager.
