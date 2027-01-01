@@ -23,19 +23,25 @@ grype() {
 
 grype --volume "$work/db:/db" localhost/grype db update >&2
 
+# The database is checked again here: older than five days, or damaged, is an error.
+offline() {
+  grype --network none --env GRYPE_DB_AUTO_UPDATE=false --volume "$work/db:/db" "$@"
+}
+
 check() {
-  local folder="$work/$1" image="$2"
+  local folder="$work/$1" image="$2" control
   mkdir "$folder" "$folder/image" "$folder/out"
   docker save --output "$folder/image/image.tar" "$image" || return 1
-  # The database is checked again here: older than five days, or damaged, is an error.
-  grype --network none --env GRYPE_DB_AUTO_UPDATE=false \
-    --volume "$work/db:/db" --volume "$folder/image:/image:ro" --volume "$folder/out:/out" \
+  offline --volume "$folder/image:/image:ro" --volume "$folder/out:/out" \
     localhost/grype docker-archive:/image/image.tar --output json=/out/found.json \
     --output cyclonedx-json=/out/packages.json >&2 || return 1
   # Together with the database (more than 3 GB) the files could fill the disk.
   rm -f -- "$folder/image/image.tar"
+  # Does the database know the system of the image at all? Otherwise it is silent about its packages.
+  control="$(python3 "$here/evaluate.py" control "$folder/out/found.json")" || return 1
+  offline --volume "$folder/out:/out" localhost/grype "$control" --output json=/out/control.json >&2 || return 1
   python3 "$here/evaluate.py" "${image##*/}" "$folder/out/found.json" "$folder/out/packages.json" \
-    "$here/exceptions.json" || return 1
+    "$folder/out/control.json" "$here/exceptions.json" || return 1
 }
 
 number=0

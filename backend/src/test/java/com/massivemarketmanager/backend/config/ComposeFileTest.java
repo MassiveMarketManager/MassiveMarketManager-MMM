@@ -1,6 +1,7 @@
 package com.massivemarketmanager.backend.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.atIndex;
 import static org.assertj.core.api.InstanceOfAssertFactories.INTEGER;
 
 import java.io.IOException;
@@ -696,8 +697,8 @@ class ComposeFileTest {
           && apt-get clean && rm -rf /var/lib/apt/lists/*
       RUN rm /usr/bin/pebble
       RUN addgroup --system app && adduser --system --ingroup app app
-      USER app
       WORKDIR /opt/app
+      USER app
       COPY --from=build /app/extracted/lib/ /opt/app/lib/
       COPY --from=build /app/extracted/app.jar /opt/app/app.jar
       ENV MALLOC_ARENA_MAX=<number>
@@ -931,6 +932,64 @@ class ComposeFileTest {
           .as(workflow + " builds only with build-images.sh")
           .contains("bash ops/release/build-images.sh").doesNotContainPattern("docker (build|image build)|build-push");
     }
+  }
+
+  /**
+   * The scripts are tested in ops/tests, but not whether the workflows use them. Without bash as the named shell a
+   * refused scan would be green: only then a failure on the left of "| tee" counts.
+   */
+  @Test
+  void theReleaseWorkflowsBuildScanAndOnlyThenPublish() throws IOException {
+    String build = "bash ops/release/build-images.sh ../frontend ci";
+    String scan = "bash ops/scan/scan.sh localhost/mmm-app:ci localhost/mmm-migrate:ci | tee -a \"$GITHUB_STEP_SUMMARY\"";
+    assertThat(steps("release-image.yml", "release")).containsExactly(
+        CHECKOUT, "bash ops/release/check-tag.sh \"$GITHUB_REF_NAME\"", build, scan,
+        "TOKEN bash ops/release/publish-images.sh ci \"$GITHUB_REF_NAME\" | tee -a \"$GITHUB_STEP_SUMMARY\"");
+    assertThat(steps("image.yml", "check")).containsExactly(CHECKOUT, "IF " + CHECKOUT, build.replace("../frontend", "\"$FRONTEND\""), scan);
+    assertThat(steps("image.yml", "released")).hasSize(3).startsWith(CHECKOUT)
+        .satisfies(s -> assertThat(s).startsWith("TOKEN images=\"$(bash ops/scan/download-released.sh)\"\n"), atIndex(1))
+        .satisfies(s -> assertThat(s).startsWith("IF read ").endsWith(
+            "bash ops/scan/scan.sh \"${images[@]}\" | tee -a \"$GITHUB_STEP_SUMMARY\""), atIndex(2));
+    assertThat(steps("backend-ci.yml", "build_test_coverage")).contains("python3 -m unittest discover -s ops/tests");
+  }
+
+  private static final String CHECKOUT = "uses actions/checkout";
+
+  /** What each job of the two workflows may do. */
+  private static final Map<String, Object> PERMISSIONS = Map.of(
+      "changes", Map.of("contents", "read", "pull-requests", "read"),
+      "check", Map.of("contents", "read"),
+      "released", Map.of("contents", "read", "packages", "read"),
+      "release", Map.of("contents", "read", "packages", "write"));
+
+  /** The steps of a job in their order, with IF and TOKEN in front of those with a condition or a secret. */
+  private static List<String> steps(String workflow, String job) throws IOException {
+    Map<?, ?> root;
+    try (Reader reader = Files.newBufferedReader(Path.of("../.github/workflows", workflow))) {
+      root = new Yaml(new SafeConstructor(new LoaderOptions())).load(reader);
+    }
+    var content = (Map<?, ?>) ((Map<?, ?>) root.get("jobs")).get(job);
+    if (!workflow.equals("backend-ci.yml")) {
+      assertThat(root.get("defaults")).as(workflow).isEqualTo(
+          Map.of("run", Map.of("shell", "bash", "working-directory", "backend")));
+      assertThat(content.containsKey("defaults") || content.containsKey("env") || root.containsKey("env")
+          || content.containsKey("container") || content.containsKey("services")).as(workflow).isFalse();
+      assertThat(root.get("permissions")).as(workflow).isEqualTo(Map.of());
+      ((Map<?, ?>) root.get("jobs")).forEach((name, other) -> assertThat(((Map<?, ?>) other).get("permissions"))
+          .as(workflow + ", " + name).isNotNull().isEqualTo(PERMISSIONS.get(name)));
+    }
+    assertThat(content.containsKey("continue-on-error")).as(workflow).isFalse();
+    var commands = new ArrayList<String>();
+    for (Object item : (List<?>) content.get("steps")) {
+      var step = (Map<?, ?>) item;
+      assertThat(step.containsKey("continue-on-error") || step.containsKey("shell")).as(workflow).isFalse();
+      String secret = step.toString().toLowerCase(Locale.ROOT);
+      commands.add((step.containsKey("if") ? "IF " : "")
+          + (secret.contains("github.token") || secret.contains("secrets") ? "TOKEN " : "")
+          + (step.get("run") instanceof String command ? command.strip()
+              : "uses " + String.valueOf(step.get("uses")).replaceFirst("@.*", "")));
+    }
+    return commands;
   }
 
   /** What is left out here reaches neither the image nor the logs of its build: .env, a local build of the page. */
