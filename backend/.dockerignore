@@ -1,0 +1,9 @@
+# Everything stays out of the image builds except what the Dockerfile needs: no .env, no target/, no local files.
+# ComposeFileTest checks this list.
+*
+!pom.xml
+!src/main
+
+# The page is built together with the image, never taken from a local build.
+src/main/resources/static
+**/.env*

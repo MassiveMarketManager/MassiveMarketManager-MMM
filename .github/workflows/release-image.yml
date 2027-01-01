@@ -1,0 +1,51 @@
+name: Release image
+
+# Builds the two images of a release from its tag, checks them and sends them to the private registry.
+# This is the only place where a published image is built. Which tag is allowed on which branch:
+# backend/ops/release/check-tag.sh. Deployment is a separate step.
+
+on:
+  push:
+    tags: [ "v*" ]
+
+permissions: {}
+
+concurrency:
+  group: release-image-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: backend
+
+jobs:
+  release:
+    name: Build, scan, publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # All branches: the tag must be on the right one.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag
+        run: bash ops/release/check-tag.sh "$GITHUB_REF_NAME"
+
+      - name: Build
+        run: bash ops/release/build-images.sh ../frontend ci
+
+      - name: Scan
+        run: bash ops/scan/scan.sh localhost/mmm-app:ci localhost/mmm-migrate:ci | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The token is given only to this step, after the build and the scan.
+      - name: Publish
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: bash ops/release/publish-images.sh ci "$GITHUB_REF_NAME" | tee -a "$GITHUB_STEP_SUMMARY"

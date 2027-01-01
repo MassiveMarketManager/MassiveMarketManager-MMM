@@ -1,6 +1,7 @@
 package com.massivemarketmanager.backend.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.atIndex;
 import static org.assertj.core.api.InstanceOfAssertFactories.INTEGER;
 
 import java.io.IOException;
@@ -106,16 +107,22 @@ class ComposeFileTest {
   private static final Map<String, String> USERS = Map.of("postgres", "postgres", "mailpit", "65534:65534");
 
   /** Our own images: the Dockerfile sets the user (STAGE_USERS). Any other service has to name one. */
-  private static final Set<String> USER_FROM_IMAGE = Set.of("migrate", "app-dev", "app", "invitations");
+  private static final Set<String> USER_FROM_IMAGE = Set.of("migrate", "migrate-dev", "app-dev", "app", "invitations");
 
   /** Every stage of the Dockerfile that runs, with its user. */
   private static final Map<String, String> STAGE_USERS = Map.of("migrate", "65534:65534", "runtime", "app");
 
   /** Connects the services with these stages: another one, or another image, could run as root. */
   private static final Map<String, Object> BUILDS = Map.of(
-      "migrate", Map.of("context", ".", "target", "migrate"),
-      "app-dev", Map.of("context", ".", "target", "runtime"),
-      "app", Map.of("context", ".", "target", "runtime"));
+      "migrate-dev", Map.of("context", ".", "target", "migrate"),
+      "app-dev", Map.of("context", ".", "target", "runtime"));
+
+  /** Production builds nothing. The name is fixed and .env gives only the digest: no tag and no other repository. */
+  private static final Map<String, String> PUBLISHED_IMAGES = Map.of(
+      "migrate", "ghcr.io/massivemarketmanager/massivemarketmanager-migrate"
+          + "@${MIGRATE_IMAGE_DIGEST:-MIGRATE_IMAGE_DIGEST-is-missing-in-.env}",
+      "app", "ghcr.io/massivemarketmanager/massivemarketmanager-backend"
+          + "@${APP_IMAGE_DIGEST:-APP_IMAGE_DIGEST-is-missing-in-.env}");
 
   /** The image of the running application, passed by ops/invitations.sh; the default does not exist. */
   private static final String INVITATIONS_IMAGE = "${INVITATIONS_IMAGE:-localhost/use-ops-invitations-sh}";
@@ -141,12 +148,12 @@ class ComposeFileTest {
 
   /** Per service: a common maximum would let the smaller ones grow unnoticed. */
   private static final Map<String, Integer> PIDS_LIMITS = Map.of(
-      "postgres", 300, "migrate", 256, "mailpit", 128, "app-dev", 256, "app", 256, "invitations", 256);
+      "postgres", 300, "migrate", 256, "migrate-dev", 256, "mailpit", 128, "app-dev", 256, "app", 256, "invitations", 256);
 
   /** migrate (it has the owner's password) and invitations need only the database: no route to the internet. */
   private static final Map<String, Set<String>> SERVICE_NETWORKS = Map.of(
       "postgres", Set.of("backend_mmm_net", "db_migrate"),
-      "migrate", Set.of("db_migrate"), "invitations", Set.of("db_migrate"),
+      "migrate", Set.of("db_migrate"), "migrate-dev", Set.of("db_migrate"), "invitations", Set.of("db_migrate"),
       "mailpit", Set.of("backend_mmm_net"), "app-dev", Set.of("backend_mmm_net"), "app", Set.of("backend_mmm_net"));
 
   /** Whose X-Forwarded-For counts, also under the names Spring itself reads (application.properties). */
@@ -294,10 +301,13 @@ class ComposeFileTest {
         .containsExactlyInAnyOrderElementsOf(MAIL_WITHOUT_TLS);
   }
 
-  /** With the number of uses: a service that replaces its own by a literal value is noticed. */
+  /**
+   * With the number of uses: a service that replaces its own by a literal value is noticed. Those of x-migrate count
+   * three times, there and in the two services.
+   */
   @ParameterizedTest
-  @CsvSource({"POSTGRES_USER, 1", "POSTGRES_PASSWORD, 1", "POSTGRES_DB, 5", "DB_OWNER_USER, 2", "DB_OWNER_PASSWORD, 2",
-      "DB_APP_USER, 5", "DB_APP_PASSWORD, 4", "JWT_SECRET, 2", "SPRING_MAIL_USERNAME, 1", "SPRING_MAIL_PASSWORD, 1"})
+  @CsvSource({"POSTGRES_USER, 1", "POSTGRES_PASSWORD, 1", "POSTGRES_DB, 7", "DB_OWNER_USER, 4", "DB_OWNER_PASSWORD, 4",
+      "DB_APP_USER, 7", "DB_APP_PASSWORD, 4", "JWT_SECRET, 2", "SPRING_MAIL_USERNAME, 1", "SPRING_MAIL_PASSWORD, 1"})
   void composeRefusesToStartWithoutTheVariable(String variable, int uses) {
     assertThat(references()).filteredOn(r -> r.variable().equals(variable))
         .hasSize(uses)
@@ -399,6 +409,9 @@ class ComposeFileTest {
       check(wrong, name + ".build", Objects.equals(BUILDS.get(name), service.get("build")));
       if (BUILDS.containsKey(name)) {
         check(wrong, name + ".image", !service.containsKey("image"));
+        check(wrong, name + ".pull_policy", !service.containsKey("pull_policy"));
+      } else if (PUBLISHED_IMAGES.containsKey(name)) {
+        check(wrong, name + ".image", PUBLISHED_IMAGES.get(name).equals(service.get("image")));
         check(wrong, name + ".pull_policy", !service.containsKey("pull_policy"));
       } else if (name.equals("invitations")) {
         check(wrong, name + ".image", INVITATIONS_IMAGE.equals(service.get("image")));
@@ -538,16 +551,18 @@ class ComposeFileTest {
 
   private static final Map<String, Start> STARTS = Map.of(
       "postgres", new Start(List.of(), "unless-stopped", Map.of()),
-      "migrate", new Start(List.of(), "no", Map.of("postgres", HEALTHY)),
+      "migrate", new Start(List.of("prod"), "no", Map.of("postgres", HEALTHY)),
+      "migrate-dev", new Start(List.of("dev"), "no", Map.of("postgres", HEALTHY)),
       "mailpit", new Start(List.of("dev"), "no", Map.of()),
       "app-dev", new Start(List.of("dev"), "on-failure:5",
-          Map.of("postgres", HEALTHY, "migrate", SUCCEEDED, "mailpit", HEALTHY)),
+          Map.of("postgres", HEALTHY, "migrate-dev", SUCCEEDED, "mailpit", HEALTHY)),
       "app", new Start(List.of("prod"), "unless-stopped", Map.of("postgres", HEALTHY, "migrate", SUCCEEDED)),
       // Nothing to wait for: it must not start the database or apply migrations.
       "invitations", new Start(List.of("invitations"), "no", Map.of()));
 
   /** Complete: PostgreSQL takes the last of two equal settings, in several spellings. */
-  private static final Map<String, List<String>> COMMANDS = Map.of("migrate", List.of("migrate"), "postgres", List.of(
+  private static final Map<String, List<String>> COMMANDS = Map.of("migrate", List.of("migrate"),
+      "migrate-dev", List.of("migrate"), "postgres", List.of(
       "postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "password_encryption=scram-sha-256",
       "-c", "log_connections=on", "-c", "log_disconnections=on",
       "-c", "log_line_prefix=%m [%p] user=%u db=%d client=%r ", "-c", "log_error_verbosity=terse",
@@ -558,7 +573,7 @@ class ComposeFileTest {
       Map.of("invitations", List.of("java", "-jar", "/opt/app/app.jar", "invitations"));
 
   /** They run once and end. */
-  private static final Set<String> WITHOUT_HEALTHCHECK = Set.of("migrate", "invitations");
+  private static final Set<String> WITHOUT_HEALTHCHECK = Set.of("migrate", "migrate-dev", "invitations");
 
   private static final List<String> APP_HEALTHCHECK = List.of("CMD", "bash", "-c",
       "exec 3<>/dev/tcp/127.0.0.1/9001 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 "
@@ -575,6 +590,18 @@ class ComposeFileTest {
       "mailpit", List.of("127.0.0.1:8025:8025"),
       "app-dev", List.of("127.0.0.1:${APP_PORT:-9000}:9000"), "app", List.of("127.0.0.1:${APP_PORT:-9000}:9000"));
 
+  private static final String MIGRATE_VARIABLES = """
+      FLYWAY_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+      FLYWAY_USER=${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+      FLYWAY_PASSWORD=${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      FLYWAY_LOCATIONS=filesystem:/flyway/sql
+      FLYWAY_PLACEHOLDERS_APP_ROLE=${DB_APP_USER:?set DB_APP_USER in .env}
+      FLYWAY_CLEAN_DISABLED=true
+      FLYWAY_VALIDATE_MIGRATION_NAMING=true
+      FLYWAY_REPORT_ENABLED=false
+      REDGATE_DISABLE_TELEMETRY=true
+      TZ=${TZ:-UTC}""";
+
   /**
    * NAME=value for each service. Any other variable or value could change a setting that the application or the image
    * has made safe, e.g. show the API documentation in production or allow Flyway to delete the schema.
@@ -590,17 +617,7 @@ class ComposeFileTest {
           DB_APP_PASSWORD=${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
           TZ=${TZ:-UTC}
           PGDATA=/var/lib/postgresql/data/pgdata""",
-      "migrate", """
-          FLYWAY_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-          FLYWAY_USER=${DB_OWNER_USER:?set DB_OWNER_USER in .env}
-          FLYWAY_PASSWORD=${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
-          FLYWAY_LOCATIONS=filesystem:/flyway/sql
-          FLYWAY_PLACEHOLDERS_APP_ROLE=${DB_APP_USER:?set DB_APP_USER in .env}
-          FLYWAY_CLEAN_DISABLED=true
-          FLYWAY_VALIDATE_MIGRATION_NAMING=true
-          FLYWAY_REPORT_ENABLED=false
-          REDGATE_DISABLE_TELEMETRY=true
-          TZ=${TZ:-UTC}""",
+      "migrate", MIGRATE_VARIABLES, "migrate-dev", MIGRATE_VARIABLES,
       "mailpit", """
           MP_SMTP_AUTH_ACCEPT_ANY=true
           MP_SMTP_AUTH_ALLOW_INSECURE=true
@@ -660,7 +677,7 @@ class ComposeFileTest {
 
   /** Every instruction; only what withoutFreeParts replaces by a word in angle brackets may change. */
   private static final String DOCKERFILE = """
-      FROM maven:<tag> AS build
+      FROM maven:<tag>@<digest> AS build
       WORKDIR /app
       COPY pom.xml .
       RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests dependency:go-offline
@@ -670,12 +687,18 @@ class ComposeFileTest {
       FROM flyway/flyway:<tag>@<digest> AS migrate
       COPY src/main/resources/db/migration /flyway/sql
       ENV JAVA_TOOL_OPTIONS="-XX:-CreateCoredumpOnCrash"
+      RUN grep '^P:' /lib/apk/db/installed | sort > /tmp/before && apk upgrade --no-cache \
+          && grep '^P:' /lib/apk/db/installed | sort | diff /tmp/before - && rm /tmp/before
+      RUN rm -r /flyway/drivers/gcp
       USER 65534:65534
-      FROM eclipse-temurin:<tag> AS runtime
+      FROM eclipse-temurin:<tag>@<digest> AS runtime
       LABEL <texts>
+      RUN apt-get update --error-on=any && DEBIAN_FRONTEND=noninteractive apt-get upgrade --yes \
+          && apt-get clean && rm -rf /var/lib/apt/lists/*
+      RUN rm /usr/bin/pebble
       RUN addgroup --system app && adduser --system --ingroup app app
-      USER app
       WORKDIR /opt/app
+      USER app
       COPY --from=build /app/extracted/lib/ /opt/app/lib/
       COPY --from=build /app/extracted/app.jar /opt/app/app.jar
       ENV MALLOC_ARENA_MAX=<number>
@@ -684,7 +707,22 @@ class ComposeFileTest {
       -Djdk.virtualThreadScheduler.maxPoolSize=<number> -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
       LABEL com.massivemarketmanager.invitations="1"
       EXPOSE 9000
-      ENTRYPOINT ["java","-jar","/opt/app/app.jar"]""";
+      ENTRYPOINT ["java","-jar","/opt/app/app.jar"]
+      FROM scratch AS frontend
+      FROM node:<tag>@<digest> AS page
+      WORKDIR /page
+      COPY --from=frontend package.json package-lock.json .nvmrc ./
+      RUN test "$(node -p 'process.versions.node.split(".")[0]')" = "$(tr -d 'v\\r\\n' < .nvmrc)"
+      RUN npm ci --ignore-scripts --no-audit --no-fund
+      COPY --from=frontend index.html vite.config.js jsconfig.json ./
+      COPY --from=frontend public ./public
+      COPY --from=frontend src ./src
+      RUN npm run build
+      FROM build AS app-with-page
+      COPY --from=page /page/dist /app/page/static
+      RUN jar --update --file extracted/app.jar -C page static
+      FROM runtime AS release
+      COPY --from=app-with-page /app/extracted/app.jar /opt/app/app.jar""";
 
   /** One instruction of the Dockerfile and the line where it starts. */
   private record Instruction(int line, String text) {}
@@ -882,6 +920,88 @@ class ComposeFileTest {
             + "Settings of the application belong in application.properties or compose.yaml").isTrue();
   }
 
+  /** From a cache the step with the security updates would bring the packages of an earlier day into a release. */
+  @Test
+  void theSecurityUpdatesNeverComeFromACache() throws IOException {
+    var builds = Files.readAllLines(Path.of("ops/release/build-images.sh")).stream()
+        .filter(l -> l.matches("\\s*docker (build|buildx|image build)\\b.*")).toList();
+    assertThat(builds).as("build-images.sh").singleElement().asString()
+        .startsWith("  docker build --no-cache-filter migrate,runtime ").doesNotContain("--cache-from");
+    for (String workflow : List.of("image.yml", "release-image.yml")) {
+      assertThat(Files.readString(Path.of("../.github/workflows", workflow)))
+          .as(workflow + " builds only with build-images.sh")
+          .contains("bash ops/release/build-images.sh").doesNotContainPattern("docker (build|image build)|build-push");
+    }
+  }
+
+  /**
+   * The scripts are tested in ops/tests, but not whether the workflows use them. Without bash as the named shell a
+   * refused scan would be green: only then a failure on the left of "| tee" counts.
+   */
+  @Test
+  void theReleaseWorkflowsBuildScanAndOnlyThenPublish() throws IOException {
+    String build = "bash ops/release/build-images.sh ../frontend ci";
+    String scan = "bash ops/scan/scan.sh localhost/mmm-app:ci localhost/mmm-migrate:ci | tee -a \"$GITHUB_STEP_SUMMARY\"";
+    assertThat(steps("release-image.yml", "release")).containsExactly(
+        CHECKOUT, "bash ops/release/check-tag.sh \"$GITHUB_REF_NAME\"", build, scan,
+        "TOKEN bash ops/release/publish-images.sh ci \"$GITHUB_REF_NAME\" | tee -a \"$GITHUB_STEP_SUMMARY\"");
+    assertThat(steps("image.yml", "check")).containsExactly(CHECKOUT, "IF " + CHECKOUT, build.replace("../frontend", "\"$FRONTEND\""), scan);
+    assertThat(steps("image.yml", "released")).hasSize(3).startsWith(CHECKOUT)
+        .satisfies(s -> assertThat(s).startsWith("TOKEN images=\"$(bash ops/scan/download-released.sh)\"\n"), atIndex(1))
+        .satisfies(s -> assertThat(s).startsWith("IF read ").endsWith(
+            "bash ops/scan/scan.sh \"${images[@]}\" | tee -a \"$GITHUB_STEP_SUMMARY\""), atIndex(2));
+    assertThat(steps("backend-ci.yml", "build_test_coverage")).contains("python3 -m unittest discover -s ops/tests");
+  }
+
+  private static final String CHECKOUT = "uses actions/checkout";
+
+  /** What each job of the two workflows may do. */
+  private static final Map<String, Object> PERMISSIONS = Map.of(
+      "changes", Map.of("contents", "read", "pull-requests", "read"),
+      "check", Map.of("contents", "read"),
+      "released", Map.of("contents", "read", "packages", "read"),
+      "release", Map.of("contents", "read", "packages", "write"));
+
+  /** The steps of a job in their order, with IF and TOKEN in front of those with a condition or a secret. */
+  private static List<String> steps(String workflow, String job) throws IOException {
+    Map<?, ?> root;
+    try (Reader reader = Files.newBufferedReader(Path.of("../.github/workflows", workflow))) {
+      root = new Yaml(new SafeConstructor(new LoaderOptions())).load(reader);
+    }
+    var content = (Map<?, ?>) ((Map<?, ?>) root.get("jobs")).get(job);
+    if (!workflow.equals("backend-ci.yml")) {
+      assertThat(root.get("defaults")).as(workflow).isEqualTo(
+          Map.of("run", Map.of("shell", "bash", "working-directory", "backend")));
+      assertThat(content.containsKey("defaults") || content.containsKey("env") || root.containsKey("env")
+          || content.containsKey("container") || content.containsKey("services")).as(workflow).isFalse();
+      assertThat(root.get("permissions")).as(workflow).isEqualTo(Map.of());
+      ((Map<?, ?>) root.get("jobs")).forEach((name, other) -> assertThat(((Map<?, ?>) other).get("permissions"))
+          .as(workflow + ", " + name).isNotNull().isEqualTo(PERMISSIONS.get(name)));
+    }
+    assertThat(content.containsKey("continue-on-error")).as(workflow).isFalse();
+    var commands = new ArrayList<String>();
+    for (Object item : (List<?>) content.get("steps")) {
+      var step = (Map<?, ?>) item;
+      assertThat(step.containsKey("continue-on-error") || step.containsKey("shell")).as(workflow).isFalse();
+      String secret = step.toString().toLowerCase(Locale.ROOT);
+      commands.add((step.containsKey("if") ? "IF " : "")
+          + (secret.contains("github.token") || secret.contains("secrets") ? "TOKEN " : "")
+          + (step.get("run") instanceof String command ? command.strip()
+              : "uses " + String.valueOf(step.get("uses")).replaceFirst("@.*", "")));
+    }
+    return commands;
+  }
+
+  /** What is left out here reaches neither the image nor the logs of its build: .env, a local build of the page. */
+  @Test
+  void onlyTheSourcesReachTheImageBuild() throws IOException {
+    assertThat(plainText(".dockerignore").lines().filter(l -> !l.isEmpty() && !l.startsWith("#")).toList())
+        .as(".dockerignore: the order counts, the last match wins")
+        .containsExactly("*", "!pom.xml", "!src/main", "src/main/resources/static", "**/.env*");
+    // Docker would read this file instead.
+    assertThat(Path.of("Dockerfile.dockerignore")).doesNotExist();
+  }
+
   /**
    * Java, Docker, Compose and PostgreSQL do not agree on which other characters are white space or end a line: a
    * command or rule could look like a comment here and count there.
@@ -930,9 +1050,8 @@ class ComposeFileTest {
   /** Dependabot changes tags and digests; the numbers are for tuning. */
   private static String withoutFreeParts(String instruction) {
     return instruction
-        .replaceFirst("^FROM (maven|eclipse-temurin):(?!latest\\b)[\\w.-]+(@sha256:[0-9a-f]{64})?(?= AS )",
-            "FROM $1:<tag>")
-        .replaceFirst("^FROM flyway/flyway:[\\w.-]+@sha256:[0-9a-f]{64}(?= AS )", "FROM flyway/flyway:<tag>@<digest>")
+        .replaceFirst("^FROM (maven|flyway/flyway|eclipse-temurin|node):[\\w.-]+@sha256:[0-9a-f]{64}(?= AS )",
+            "FROM $1:<tag>@<digest>")
         .replaceFirst("^LABEL( +org\\.opencontainers\\.image\\.\\w+=\"[^\"\\\\$]*\")+$", "LABEL <texts>")
         .replaceAll("(MALLOC_ARENA_MAX|RAMPercentage|maxPoolSize)=\\d+(\\.\\d+)?(?=[ \"]|$)", "$1=<number>");
   }
@@ -955,7 +1074,8 @@ class ComposeFileTest {
     // The first part is what stands before the first FROM.
     Stream.of(dockerfile.split("(?mi)^\\s*FROM ")).skip(1).map(s -> s.lines().toList())
         .forEach(lines -> stages.put(lines.getFirst().replaceFirst("(?i).* AS ", "").strip(), lines));
-    stages.remove("build");
+    // release is runtime with another app.jar and nothing else: theDockerfileHasOnlyTheExpectedInstructions.
+    stages.keySet().removeAll(Set.of("build", "frontend", "page", "app-with-page", "release"));
     assertThat(stages.keySet()).as("stages that run").isEqualTo(STAGE_USERS.keySet());
     return stages;
   }

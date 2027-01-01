@@ -1,5 +1,7 @@
+# Base images are pinned by digest; Dependabot updates tag and digest together.
+
 # ------------ Build stage ------------
-FROM maven:3.9.11-eclipse-temurin-25 AS build
+FROM maven:3.9.16-eclipse-temurin-25@sha256:93b8a14ea2f412782e4e842651273b4d903e35cc496284f178fbbe2d67d00976 AS build
 WORKDIR /app
 
 # Caching dependencies
@@ -17,27 +19,41 @@ RUN cp target/*.jar app.jar && java -Djarmode=tools -jar app.jar extract --desti
 # ------------ Migration stage ------------
 # Flyway CLI (open source edition) with the SQL migrations baked in, so they are released and
 # deployed by digest together with the application. Runs once before the application starts.
-# Kept before the runtime stage: a build without --target must still produce the application.
 FROM flyway/flyway:13.14.0-alpine@sha256:459c9b7dd3dbeb2750c96143117ecaec28960e61ec775d07b8c63744eba59393 AS migrate
 COPY src/main/resources/db/migration /flyway/sql
 # No core dumps, as in the runtime stage: the environment holds the owner password. Read by the JVM
 # itself, so JAVA_ARGS of the flyway script stays free.
 ENV JAVA_TOOL_OPTIONS="-XX:-CreateCoredumpOnCrash"
+# Security updates of the installed packages, which the base image gets only later. CI never takes this step
+# from a cache (ops/release/build-images.sh). diff: the build stops if a package was added or removed.
+RUN grep '^P:' /lib/apk/db/installed | sort > /tmp/before && apk upgrade --no-cache \
+    && grep '^P:' /lib/apk/db/installed | sort | diff /tmp/before - && rm /tmp/before
+# Drivers for Google Cloud: not used here, and with known vulnerabilities. (Flyway does not start without some of the
+# other unused drivers.)
+RUN rm -r /flyway/drivers/gcp
 # The base image runs as root
 USER 65534:65534
 
 # ------------ Runtime stage ------------
-FROM eclipse-temurin:25-jre AS runtime
+FROM eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a AS runtime
 LABEL org.opencontainers.image.title="MassiveMarketManager" \
       org.opencontainers.image.description="Spring Boot backend for MassiveMarketManager" \
-      org.opencontainers.image.source="https://example.com/your-repo" \
+      org.opencontainers.image.source="https://github.com/MassiveMarketManager/MassiveMarketManager-MMM" \
       org.opencontainers.image.vendor="MassiveMarketManager"
+
+# Security updates, as in the migration stage. apt-get upgrade never adds or removes a package. Without
+# --error-on a server that does not answer would be no error, and the old packages would stay.
+RUN apt-get update --error-on=any && DEBIAN_FRONTEND=noninteractive apt-get upgrade --yes \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+# A service manager of the base image: not used here, and with known vulnerabilities
+RUN rm /usr/bin/pebble
 
 # Non-root user
 RUN addgroup --system app && adduser --system --ingroup app app
+# Before USER: the folder belongs to root, so the application cannot change its own files.
+WORKDIR /opt/app
 USER app
 
-WORKDIR /opt/app
 COPY --from=build /app/extracted/lib/ /opt/app/lib/
 COPY --from=build /app/extracted/app.jar /opt/app/app.jar
 
@@ -62,3 +78,29 @@ LABEL com.massivemarketmanager.invitations="1"
 
 EXPOSE 9000
 ENTRYPOINT ["java","-jar","/opt/app/app.jar"]
+
+# ------------ Page stages, only for a release ------------
+# The frontend is not in this folder. Whoever builds a release passes its folder:
+#   docker build --target release --build-context frontend=../frontend .
+# Without it this empty stage is used, and the build of a release fails.
+FROM scratch AS frontend
+
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS page
+WORKDIR /page
+# Single files and folders only: no .env, no node_modules, no older build
+COPY --from=frontend package.json package-lock.json .nvmrc ./
+RUN test "$(node -p 'process.versions.node.split(".")[0]')" = "$(tr -d 'v\r\n' < .nvmrc)"
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY --from=frontend index.html vite.config.js jsconfig.json ./
+COPY --from=frontend public ./public
+COPY --from=frontend src ./src
+RUN npm run build
+
+FROM build AS app-with-page
+COPY --from=page /page/dist /app/page/static
+RUN jar --update --file extracted/app.jar -C page static
+
+# ------------ Release stage ------------
+# The runtime stage with the page inside app.jar. This is the image that is published and deployed.
+FROM runtime AS release
+COPY --from=app-with-page /app/extracted/app.jar /opt/app/app.jar
