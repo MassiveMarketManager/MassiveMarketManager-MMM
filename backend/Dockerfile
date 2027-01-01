@@ -19,7 +19,6 @@ RUN cp target/*.jar app.jar && java -Djarmode=tools -jar app.jar extract --desti
 # ------------ Migration stage ------------
 # Flyway CLI (open source edition) with the SQL migrations baked in, so they are released and
 # deployed by digest together with the application. Runs once before the application starts.
-# Kept before the runtime stage: a build without --target must still produce the application.
 FROM flyway/flyway:13.14.0-alpine@sha256:459c9b7dd3dbeb2750c96143117ecaec28960e61ec775d07b8c63744eba59393 AS migrate
 COPY src/main/resources/db/migration /flyway/sql
 # No core dumps, as in the runtime stage: the environment holds the owner password. Read by the JVM
@@ -78,3 +77,29 @@ LABEL com.massivemarketmanager.invitations="1"
 
 EXPOSE 9000
 ENTRYPOINT ["java","-jar","/opt/app/app.jar"]
+
+# ------------ Page stages, only for a release ------------
+# The frontend is not in this folder. Whoever builds a release passes its folder:
+#   docker build --target release --build-context frontend=../frontend .
+# Without it this empty stage is used, and the build of a release fails.
+FROM scratch AS frontend
+
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS page
+WORKDIR /page
+# Single files and folders only: no .env, no node_modules, no older build
+COPY --from=frontend package.json package-lock.json .nvmrc ./
+RUN test "$(node -p 'process.versions.node.split(".")[0]')" = "$(tr -d 'v\r\n' < .nvmrc)"
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY --from=frontend index.html vite.config.js jsconfig.json ./
+COPY --from=frontend public ./public
+COPY --from=frontend src ./src
+RUN npm run build
+
+FROM build AS app-with-page
+COPY --from=page /page/dist /app/page/static
+RUN jar --update --file extracted/app.jar -C page static
+
+# ------------ Release stage ------------
+# The runtime stage with the page inside app.jar. This is the image that is published and deployed.
+FROM runtime AS release
+COPY --from=app-with-page /app/extracted/app.jar /opt/app/app.jar

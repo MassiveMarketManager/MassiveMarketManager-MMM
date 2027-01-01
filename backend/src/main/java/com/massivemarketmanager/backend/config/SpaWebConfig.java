@@ -31,6 +31,8 @@ public class SpaWebConfig implements WebMvcConfigurer {
         registry.addResourceHandler("/**")
                 .addResourceLocations("classpath:/static/")
                 .setCacheControl(CacheControl.noCache())
+                // Never "304 Not Modified": after a rollback a browser would keep the newer page
+                .setUseLastModified(false)
                 .resourceChain(false)
                 .addResolver(new EncodedResourceResolver())
                 .addResolver(new PathResourceResolver() {
