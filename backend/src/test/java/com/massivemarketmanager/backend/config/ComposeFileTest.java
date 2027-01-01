@@ -660,7 +660,7 @@ class ComposeFileTest {
 
   /** Every instruction; only what withoutFreeParts replaces by a word in angle brackets may change. */
   private static final String DOCKERFILE = """
-      FROM maven:<tag> AS build
+      FROM maven:<tag>@<digest> AS build
       WORKDIR /app
       COPY pom.xml .
       RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests dependency:go-offline
@@ -670,9 +670,15 @@ class ComposeFileTest {
       FROM flyway/flyway:<tag>@<digest> AS migrate
       COPY src/main/resources/db/migration /flyway/sql
       ENV JAVA_TOOL_OPTIONS="-XX:-CreateCoredumpOnCrash"
+      RUN grep '^P:' /lib/apk/db/installed | sort > /tmp/before && apk upgrade --no-cache \
+          && grep '^P:' /lib/apk/db/installed | sort | diff /tmp/before - && rm /tmp/before
+      RUN rm -r /flyway/drivers/gcp
       USER 65534:65534
-      FROM eclipse-temurin:<tag> AS runtime
+      FROM eclipse-temurin:<tag>@<digest> AS runtime
       LABEL <texts>
+      RUN apt-get update --error-on=any && DEBIAN_FRONTEND=noninteractive apt-get upgrade --yes \
+          && apt-get clean && rm -rf /var/lib/apt/lists/*
+      RUN rm /usr/bin/pebble
       RUN addgroup --system app && adduser --system --ingroup app app
       USER app
       WORKDIR /opt/app
@@ -882,6 +888,16 @@ class ComposeFileTest {
             + "Settings of the application belong in application.properties or compose.yaml").isTrue();
   }
 
+  /** What is left out here reaches neither the image nor the logs of its build: .env, a local build of the page. */
+  @Test
+  void onlyTheSourcesReachTheImageBuild() throws IOException {
+    assertThat(plainText(".dockerignore").lines().filter(l -> !l.isEmpty() && !l.startsWith("#")).toList())
+        .as(".dockerignore: the order counts, the last match wins")
+        .containsExactly("*", "!pom.xml", "!src/main", "src/main/resources/static", "**/.env*");
+    // Docker would read this file instead.
+    assertThat(Path.of("Dockerfile.dockerignore")).doesNotExist();
+  }
+
   /**
    * Java, Docker, Compose and PostgreSQL do not agree on which other characters are white space or end a line: a
    * command or rule could look like a comment here and count there.
@@ -930,9 +946,8 @@ class ComposeFileTest {
   /** Dependabot changes tags and digests; the numbers are for tuning. */
   private static String withoutFreeParts(String instruction) {
     return instruction
-        .replaceFirst("^FROM (maven|eclipse-temurin):(?!latest\\b)[\\w.-]+(@sha256:[0-9a-f]{64})?(?= AS )",
-            "FROM $1:<tag>")
-        .replaceFirst("^FROM flyway/flyway:[\\w.-]+@sha256:[0-9a-f]{64}(?= AS )", "FROM flyway/flyway:<tag>@<digest>")
+        .replaceFirst("^FROM (maven|flyway/flyway|eclipse-temurin):[\\w.-]+@sha256:[0-9a-f]{64}(?= AS )",
+            "FROM $1:<tag>@<digest>")
         .replaceFirst("^LABEL( +org\\.opencontainers\\.image\\.\\w+=\"[^\"\\\\$]*\")+$", "LABEL <texts>")
         .replaceAll("(MALLOC_ARENA_MAX|RAMPercentage|maxPoolSize)=\\d+(\\.\\d+)?(?=[ \"]|$)", "$1=<number>");
   }

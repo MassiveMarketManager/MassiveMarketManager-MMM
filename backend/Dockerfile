@@ -1,5 +1,7 @@
+# Base images are pinned by digest; Dependabot updates tag and digest together.
+
 # ------------ Build stage ------------
-FROM maven:3.9.11-eclipse-temurin-25 AS build
+FROM maven:3.9.16-eclipse-temurin-25@sha256:93b8a14ea2f412782e4e842651273b4d903e35cc496284f178fbbe2d67d00976 AS build
 WORKDIR /app
 
 # Caching dependencies
@@ -23,15 +25,29 @@ COPY src/main/resources/db/migration /flyway/sql
 # No core dumps, as in the runtime stage: the environment holds the owner password. Read by the JVM
 # itself, so JAVA_ARGS of the flyway script stays free.
 ENV JAVA_TOOL_OPTIONS="-XX:-CreateCoredumpOnCrash"
+# Security updates of the installed packages, which the base image gets only later. CI never takes this step
+# from a cache (ops/release/build-images.sh). diff: the build stops if a package was added or removed.
+RUN grep '^P:' /lib/apk/db/installed | sort > /tmp/before && apk upgrade --no-cache \
+    && grep '^P:' /lib/apk/db/installed | sort | diff /tmp/before - && rm /tmp/before
+# Drivers for Google Cloud: not used here, and with known vulnerabilities. (Flyway does not start without some of the
+# other unused drivers.)
+RUN rm -r /flyway/drivers/gcp
 # The base image runs as root
 USER 65534:65534
 
 # ------------ Runtime stage ------------
-FROM eclipse-temurin:25-jre AS runtime
+FROM eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a AS runtime
 LABEL org.opencontainers.image.title="MassiveMarketManager" \
       org.opencontainers.image.description="Spring Boot backend for MassiveMarketManager" \
-      org.opencontainers.image.source="https://example.com/your-repo" \
+      org.opencontainers.image.source="https://github.com/MassiveMarketManager/MassiveMarketManager-MMM" \
       org.opencontainers.image.vendor="MassiveMarketManager"
+
+# Security updates, as in the migration stage. apt-get upgrade never adds or removes a package. Without
+# --error-on a server that does not answer would be no error, and the old packages would stay.
+RUN apt-get update --error-on=any && DEBIAN_FRONTEND=noninteractive apt-get upgrade --yes \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+# A service manager of the base image: not used here, and with known vulnerabilities
+RUN rm /usr/bin/pebble
 
 # Non-root user
 RUN addgroup --system app && adduser --system --ingroup app app
