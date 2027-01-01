@@ -106,7 +106,7 @@ What to do:
 ## Roles
 
 - The application connects as `DB_APP_USER`. This role can only work with data and cannot change the schema.
-- The `migrate` service connects as `DB_OWNER_USER`.
+- The `migrate` service (`migrate-dev` in dev) connects as `DB_OWNER_USER`.
 - The superuser `POSTGRES_USER` cannot log in over the network.
 
 The roles are created by `backend/ops/db/init`, and only when the data volume is empty. `POSTGRES_USER`, `DB_OWNER_USER` and `DB_APP_USER` must be three different names.
@@ -130,7 +130,7 @@ If the database already contains data, do not delete the volume. `mmm_postgres` 
 
 ## Migrations
 
-The schema is created and changed only by the Flyway migrations in `backend/src/main/resources/db/migration`. The `migrate` service applies them and exits before the backend starts. If a migration fails, the backend is not started, and `docker compose logs migrate` shows why. Hibernate only checks that the schema fits.
+The schema is created and changed only by the Flyway migrations in `backend/src/main/resources/db/migration`. The `migrate` service (`migrate-dev` in dev) applies them and exits before the backend starts. If a migration fails, the backend is not started, and `docker logs mmm_migrate` (`mmm_migrate_dev` in dev) shows why. Hibernate only checks that the schema fits.
 
 ## Recreate an old local database
 

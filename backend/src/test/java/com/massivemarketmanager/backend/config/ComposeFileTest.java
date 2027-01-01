@@ -106,16 +106,22 @@ class ComposeFileTest {
   private static final Map<String, String> USERS = Map.of("postgres", "postgres", "mailpit", "65534:65534");
 
   /** Our own images: the Dockerfile sets the user (STAGE_USERS). Any other service has to name one. */
-  private static final Set<String> USER_FROM_IMAGE = Set.of("migrate", "app-dev", "app", "invitations");
+  private static final Set<String> USER_FROM_IMAGE = Set.of("migrate", "migrate-dev", "app-dev", "app", "invitations");
 
   /** Every stage of the Dockerfile that runs, with its user. */
   private static final Map<String, String> STAGE_USERS = Map.of("migrate", "65534:65534", "runtime", "app");
 
   /** Connects the services with these stages: another one, or another image, could run as root. */
   private static final Map<String, Object> BUILDS = Map.of(
-      "migrate", Map.of("context", ".", "target", "migrate"),
-      "app-dev", Map.of("context", ".", "target", "runtime"),
-      "app", Map.of("context", ".", "target", "runtime"));
+      "migrate-dev", Map.of("context", ".", "target", "migrate"),
+      "app-dev", Map.of("context", ".", "target", "runtime"));
+
+  /** Production builds nothing. The name is fixed and .env gives only the digest: no tag and no other repository. */
+  private static final Map<String, String> PUBLISHED_IMAGES = Map.of(
+      "migrate", "ghcr.io/massivemarketmanager/massivemarketmanager-migrate"
+          + "@${MIGRATE_IMAGE_DIGEST:-MIGRATE_IMAGE_DIGEST-is-missing-in-.env}",
+      "app", "ghcr.io/massivemarketmanager/massivemarketmanager-backend"
+          + "@${APP_IMAGE_DIGEST:-APP_IMAGE_DIGEST-is-missing-in-.env}");
 
   /** The image of the running application, passed by ops/invitations.sh; the default does not exist. */
   private static final String INVITATIONS_IMAGE = "${INVITATIONS_IMAGE:-localhost/use-ops-invitations-sh}";
@@ -141,12 +147,12 @@ class ComposeFileTest {
 
   /** Per service: a common maximum would let the smaller ones grow unnoticed. */
   private static final Map<String, Integer> PIDS_LIMITS = Map.of(
-      "postgres", 300, "migrate", 256, "mailpit", 128, "app-dev", 256, "app", 256, "invitations", 256);
+      "postgres", 300, "migrate", 256, "migrate-dev", 256, "mailpit", 128, "app-dev", 256, "app", 256, "invitations", 256);
 
   /** migrate (it has the owner's password) and invitations need only the database: no route to the internet. */
   private static final Map<String, Set<String>> SERVICE_NETWORKS = Map.of(
       "postgres", Set.of("backend_mmm_net", "db_migrate"),
-      "migrate", Set.of("db_migrate"), "invitations", Set.of("db_migrate"),
+      "migrate", Set.of("db_migrate"), "migrate-dev", Set.of("db_migrate"), "invitations", Set.of("db_migrate"),
       "mailpit", Set.of("backend_mmm_net"), "app-dev", Set.of("backend_mmm_net"), "app", Set.of("backend_mmm_net"));
 
   /** Whose X-Forwarded-For counts, also under the names Spring itself reads (application.properties). */
@@ -294,10 +300,13 @@ class ComposeFileTest {
         .containsExactlyInAnyOrderElementsOf(MAIL_WITHOUT_TLS);
   }
 
-  /** With the number of uses: a service that replaces its own by a literal value is noticed. */
+  /**
+   * With the number of uses: a service that replaces its own by a literal value is noticed. Those of x-migrate count
+   * three times, there and in the two services.
+   */
   @ParameterizedTest
-  @CsvSource({"POSTGRES_USER, 1", "POSTGRES_PASSWORD, 1", "POSTGRES_DB, 5", "DB_OWNER_USER, 2", "DB_OWNER_PASSWORD, 2",
-      "DB_APP_USER, 5", "DB_APP_PASSWORD, 4", "JWT_SECRET, 2", "SPRING_MAIL_USERNAME, 1", "SPRING_MAIL_PASSWORD, 1"})
+  @CsvSource({"POSTGRES_USER, 1", "POSTGRES_PASSWORD, 1", "POSTGRES_DB, 7", "DB_OWNER_USER, 4", "DB_OWNER_PASSWORD, 4",
+      "DB_APP_USER, 7", "DB_APP_PASSWORD, 4", "JWT_SECRET, 2", "SPRING_MAIL_USERNAME, 1", "SPRING_MAIL_PASSWORD, 1"})
   void composeRefusesToStartWithoutTheVariable(String variable, int uses) {
     assertThat(references()).filteredOn(r -> r.variable().equals(variable))
         .hasSize(uses)
@@ -399,6 +408,9 @@ class ComposeFileTest {
       check(wrong, name + ".build", Objects.equals(BUILDS.get(name), service.get("build")));
       if (BUILDS.containsKey(name)) {
         check(wrong, name + ".image", !service.containsKey("image"));
+        check(wrong, name + ".pull_policy", !service.containsKey("pull_policy"));
+      } else if (PUBLISHED_IMAGES.containsKey(name)) {
+        check(wrong, name + ".image", PUBLISHED_IMAGES.get(name).equals(service.get("image")));
         check(wrong, name + ".pull_policy", !service.containsKey("pull_policy"));
       } else if (name.equals("invitations")) {
         check(wrong, name + ".image", INVITATIONS_IMAGE.equals(service.get("image")));
@@ -538,16 +550,18 @@ class ComposeFileTest {
 
   private static final Map<String, Start> STARTS = Map.of(
       "postgres", new Start(List.of(), "unless-stopped", Map.of()),
-      "migrate", new Start(List.of(), "no", Map.of("postgres", HEALTHY)),
+      "migrate", new Start(List.of("prod"), "no", Map.of("postgres", HEALTHY)),
+      "migrate-dev", new Start(List.of("dev"), "no", Map.of("postgres", HEALTHY)),
       "mailpit", new Start(List.of("dev"), "no", Map.of()),
       "app-dev", new Start(List.of("dev"), "on-failure:5",
-          Map.of("postgres", HEALTHY, "migrate", SUCCEEDED, "mailpit", HEALTHY)),
+          Map.of("postgres", HEALTHY, "migrate-dev", SUCCEEDED, "mailpit", HEALTHY)),
       "app", new Start(List.of("prod"), "unless-stopped", Map.of("postgres", HEALTHY, "migrate", SUCCEEDED)),
       // Nothing to wait for: it must not start the database or apply migrations.
       "invitations", new Start(List.of("invitations"), "no", Map.of()));
 
   /** Complete: PostgreSQL takes the last of two equal settings, in several spellings. */
-  private static final Map<String, List<String>> COMMANDS = Map.of("migrate", List.of("migrate"), "postgres", List.of(
+  private static final Map<String, List<String>> COMMANDS = Map.of("migrate", List.of("migrate"),
+      "migrate-dev", List.of("migrate"), "postgres", List.of(
       "postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "password_encryption=scram-sha-256",
       "-c", "log_connections=on", "-c", "log_disconnections=on",
       "-c", "log_line_prefix=%m [%p] user=%u db=%d client=%r ", "-c", "log_error_verbosity=terse",
@@ -558,7 +572,7 @@ class ComposeFileTest {
       Map.of("invitations", List.of("java", "-jar", "/opt/app/app.jar", "invitations"));
 
   /** They run once and end. */
-  private static final Set<String> WITHOUT_HEALTHCHECK = Set.of("migrate", "invitations");
+  private static final Set<String> WITHOUT_HEALTHCHECK = Set.of("migrate", "migrate-dev", "invitations");
 
   private static final List<String> APP_HEALTHCHECK = List.of("CMD", "bash", "-c",
       "exec 3<>/dev/tcp/127.0.0.1/9001 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 "
@@ -575,6 +589,18 @@ class ComposeFileTest {
       "mailpit", List.of("127.0.0.1:8025:8025"),
       "app-dev", List.of("127.0.0.1:${APP_PORT:-9000}:9000"), "app", List.of("127.0.0.1:${APP_PORT:-9000}:9000"));
 
+  private static final String MIGRATE_VARIABLES = """
+      FLYWAY_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+      FLYWAY_USER=${DB_OWNER_USER:?set DB_OWNER_USER in .env}
+      FLYWAY_PASSWORD=${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      FLYWAY_LOCATIONS=filesystem:/flyway/sql
+      FLYWAY_PLACEHOLDERS_APP_ROLE=${DB_APP_USER:?set DB_APP_USER in .env}
+      FLYWAY_CLEAN_DISABLED=true
+      FLYWAY_VALIDATE_MIGRATION_NAMING=true
+      FLYWAY_REPORT_ENABLED=false
+      REDGATE_DISABLE_TELEMETRY=true
+      TZ=${TZ:-UTC}""";
+
   /**
    * NAME=value for each service. Any other variable or value could change a setting that the application or the image
    * has made safe, e.g. show the API documentation in production or allow Flyway to delete the schema.
@@ -590,17 +616,7 @@ class ComposeFileTest {
           DB_APP_PASSWORD=${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
           TZ=${TZ:-UTC}
           PGDATA=/var/lib/postgresql/data/pgdata""",
-      "migrate", """
-          FLYWAY_URL=jdbc:postgresql://postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-          FLYWAY_USER=${DB_OWNER_USER:?set DB_OWNER_USER in .env}
-          FLYWAY_PASSWORD=${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
-          FLYWAY_LOCATIONS=filesystem:/flyway/sql
-          FLYWAY_PLACEHOLDERS_APP_ROLE=${DB_APP_USER:?set DB_APP_USER in .env}
-          FLYWAY_CLEAN_DISABLED=true
-          FLYWAY_VALIDATE_MIGRATION_NAMING=true
-          FLYWAY_REPORT_ENABLED=false
-          REDGATE_DISABLE_TELEMETRY=true
-          TZ=${TZ:-UTC}""",
+      "migrate", MIGRATE_VARIABLES, "migrate-dev", MIGRATE_VARIABLES,
       "mailpit", """
           MP_SMTP_AUTH_ACCEPT_ANY=true
           MP_SMTP_AUTH_ALLOW_INSECURE=true
