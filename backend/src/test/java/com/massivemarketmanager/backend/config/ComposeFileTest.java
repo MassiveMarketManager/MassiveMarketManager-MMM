@@ -690,7 +690,22 @@ class ComposeFileTest {
       -Djdk.virtualThreadScheduler.maxPoolSize=<number> -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
       LABEL com.massivemarketmanager.invitations="1"
       EXPOSE 9000
-      ENTRYPOINT ["java","-jar","/opt/app/app.jar"]""";
+      ENTRYPOINT ["java","-jar","/opt/app/app.jar"]
+      FROM scratch AS frontend
+      FROM node:<tag>@<digest> AS page
+      WORKDIR /page
+      COPY --from=frontend package.json package-lock.json .nvmrc ./
+      RUN test "$(node -p 'process.versions.node.split(".")[0]')" = "$(tr -d 'v\\r\\n' < .nvmrc)"
+      RUN npm ci --ignore-scripts --no-audit --no-fund
+      COPY --from=frontend index.html vite.config.js jsconfig.json ./
+      COPY --from=frontend public ./public
+      COPY --from=frontend src ./src
+      RUN npm run build
+      FROM build AS app-with-page
+      COPY --from=page /page/dist /app/page/static
+      RUN jar --update --file extracted/app.jar -C page static
+      FROM runtime AS release
+      COPY --from=app-with-page /app/extracted/app.jar /opt/app/app.jar""";
 
   /** One instruction of the Dockerfile and the line where it starts. */
   private record Instruction(int line, String text) {}
@@ -888,6 +903,20 @@ class ComposeFileTest {
             + "Settings of the application belong in application.properties or compose.yaml").isTrue();
   }
 
+  /** From a cache the step with the security updates would bring the packages of an earlier day into a release. */
+  @Test
+  void theSecurityUpdatesNeverComeFromACache() throws IOException {
+    var builds = Files.readAllLines(Path.of("ops/release/build-images.sh")).stream()
+        .filter(l -> l.matches("\\s*docker (build|buildx|image build)\\b.*")).toList();
+    assertThat(builds).as("build-images.sh").singleElement().asString()
+        .startsWith("  docker build --no-cache-filter migrate,runtime ").doesNotContain("--cache-from");
+    for (String workflow : List.of("image.yml", "release-image.yml")) {
+      assertThat(Files.readString(Path.of("../.github/workflows", workflow)))
+          .as(workflow + " builds only with build-images.sh")
+          .contains("bash ops/release/build-images.sh").doesNotContainPattern("docker (build|image build)|build-push");
+    }
+  }
+
   /** What is left out here reaches neither the image nor the logs of its build: .env, a local build of the page. */
   @Test
   void onlyTheSourcesReachTheImageBuild() throws IOException {
@@ -946,7 +975,7 @@ class ComposeFileTest {
   /** Dependabot changes tags and digests; the numbers are for tuning. */
   private static String withoutFreeParts(String instruction) {
     return instruction
-        .replaceFirst("^FROM (maven|flyway/flyway|eclipse-temurin):[\\w.-]+@sha256:[0-9a-f]{64}(?= AS )",
+        .replaceFirst("^FROM (maven|flyway/flyway|eclipse-temurin|node):[\\w.-]+@sha256:[0-9a-f]{64}(?= AS )",
             "FROM $1:<tag>@<digest>")
         .replaceFirst("^LABEL( +org\\.opencontainers\\.image\\.\\w+=\"[^\"\\\\$]*\")+$", "LABEL <texts>")
         .replaceAll("(MALLOC_ARENA_MAX|RAMPercentage|maxPoolSize)=\\d+(\\.\\d+)?(?=[ \"]|$)", "$1=<number>");
@@ -970,7 +999,8 @@ class ComposeFileTest {
     // The first part is what stands before the first FROM.
     Stream.of(dockerfile.split("(?mi)^\\s*FROM ")).skip(1).map(s -> s.lines().toList())
         .forEach(lines -> stages.put(lines.getFirst().replaceFirst("(?i).* AS ", "").strip(), lines));
-    stages.remove("build");
+    // release is runtime with another app.jar and nothing else: theDockerfileHasOnlyTheExpectedInstructions.
+    stages.keySet().removeAll(Set.of("build", "frontend", "page", "app-with-page", "release"));
     assertThat(stages.keySet()).as("stages that run").isEqualTo(STAGE_USERS.keySet());
     return stages;
   }

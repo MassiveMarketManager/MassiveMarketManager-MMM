@@ -1,0 +1,113 @@
+name: Image
+
+# Pull requests: builds and scans the release image as release-image.yml does, but sends it nowhere.
+# Every week: scans the newest published release again, because new vulnerabilities become known later.
+
+on:
+  pull_request:
+    branches: [ "feature/backend", "dev", "hotfix-*", "release-*" ]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: image-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: backend
+
+jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - id: diff
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.base_ref }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Into dev, release-* and hotfix-* always. Into feature/backend only if the image, its checks or the
+          # dependencies change. Without a clear answer the image is built.
+          image=true
+          if [ "$BASE" = "feature/backend" ] \
+             && count=$(gh api "repos/$REPO/pulls/$PR" --jq '.changed_files') && [ "$count" -lt 3000 ] \
+             && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') \
+             && [ -n "$files" ] \
+             && ! grep -qE '^(backend/([^/]*[Dd]ocker[^/]*|pom\.xml|ops/(scan|release)/.*|src/main/resources/db/.*)|\.github/workflows/(release-)?image\.yml)$' <<< "$files"; then
+            image=false
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: Build and scan
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.image != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # feature/backend has no frontend: the one of feature/frontend is what it will be released with.
+      - if: github.base_ref == 'feature/backend'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: feature/frontend
+          path: from-feature-frontend
+          persist-credentials: false
+
+      - name: Build
+        env:
+          FRONTEND: ${{ github.base_ref == 'feature/backend' && '../from-feature-frontend/frontend' || '../frontend' }}
+        run: bash ops/release/build-images.sh "$FRONTEND" ci
+
+      - name: Scan
+        run: bash ops/scan/scan.sh localhost/mmm-app:ci localhost/mmm-migrate:ci | tee -a "$GITHUB_STEP_SUMMARY"
+
+  released:
+    name: Scan the newest release
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download
+        id: download
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          images="$(bash ops/scan/download-released.sh)"
+          echo "${images:-No release has been published yet.}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "images=${images//$'\n'/ }" >> "$GITHUB_OUTPUT"
+
+      - name: Scan
+        if: steps.download.outputs.images != ''
+        env:
+          IMAGES: ${{ steps.download.outputs.images }}
+        run: |
+          read -ra images <<< "$IMAGES"
+          bash ops/scan/scan.sh "${images[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
