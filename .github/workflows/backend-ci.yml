@@ -87,6 +87,9 @@ jobs:
           java-version: 25
           cache: maven
 
+      - name: Test the scripts for release and scan
+        run: python3 -m unittest discover -s ops/tests
+
       - name: Build & test
         run: mvn -B -U clean verify
 

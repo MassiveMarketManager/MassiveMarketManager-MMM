@@ -50,9 +50,10 @@ RUN rm /usr/bin/pebble
 
 # Non-root user
 RUN addgroup --system app && adduser --system --ingroup app app
+# Before USER: the folder belongs to root, so the application cannot change its own files.
+WORKDIR /opt/app
 USER app
 
-WORKDIR /opt/app
 COPY --from=build /app/extracted/lib/ /opt/app/lib/
 COPY --from=build /app/extracted/app.jar /opt/app/app.jar
 

@@ -64,6 +64,10 @@ user() {
 [ "$(user "$app")" = "app" ] || fail "The application does not run as app."
 [ "$(user "$migrate")" = "65534:65534" ] || fail "The migrations do not run as 65534:65534."
 
+# The application must not be able to change its own files.
+writable="$(docker run --rm --network none --entrypoint sh "$app" -c 'find /opt/app -writable')"
+[ -z "$writable" ] || fail "The application can write to /opt/app."
+
 # Lists and files of the package managers are not needed in a finished image. Root only for this look: some of
 # the folders are closed for others.
 left="$(docker run --rm --network none --user 0 --entrypoint sh "$app" -c \

@@ -25,7 +25,7 @@ declare -A digest
 # The secrets are passed on standard input: arguments are visible to every process.
 token() {
   local answer
-  answer="$(printf 'user = "%s:%s"\n' "$REGISTRY_USER" "$REGISTRY_TOKEN" | curl --silent --show-error --fail --config - \
+  answer="$(printf 'user = "%s:%s"\n' "$REGISTRY_USER" "$REGISTRY_TOKEN" | curl --max-time 60 --silent --show-error --fail --config - \
     "https://$registry/token?service=$registry&scope=repository:$1:pull,push")"
   python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' <<< "$answer"
 }
@@ -33,7 +33,7 @@ token() {
 # The HTTP status of a manifest
 status() {
   printf 'header = "Authorization: Bearer %s"\n' "$(token "$1")" \
-    | curl --silent --show-error --head --output /dev/null --write-out '%{http_code}' --config - \
+    | curl --max-time 60 --silent --show-error --head --output /dev/null --write-out '%{http_code}' --config - \
       --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
       "https://$registry/v2/$1/manifests/$2"
 }
@@ -42,7 +42,7 @@ status() {
 # it gives anybody a token.
 check_private() {
   local answer
-  answer="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+  answer="$(curl --max-time 60 --silent --show-error --output /dev/null --write-out '%{http_code}' \
     "https://$registry/token?service=$registry&scope=repository:$1:pull")"
   case "$answer" in
     401 | 403) ;;
@@ -57,7 +57,8 @@ for name in "${names[@]}"; do
   answer="$(status "${repository[$name]}" "$release")"
   case "$answer" in
     404) ;;
-    200) fail "$name $release is already published. Delete $release of both packages in the registry, or use a new version." ;;
+    200) fail "$name $release is already published. Use a new version. Only if the run that published it failed:\
+ delete $release of both packages in the registry and start again." ;;
     *) fail "The registry answered $answer when asked for $name $release." ;;
   esac
 done
@@ -92,9 +93,23 @@ for name in "${names[@]}"; do
 done
 printf '```\n'
 
-for name in "${names[@]}"; do
-  answer="$(status "${repository[$name]}" "${digest[$name]}")"
-  [ "$answer" = 200 ] || fail "The registry answered $answer for the digest of $name."
+check_published() {
+  local answer
+  answer="$(status "$1" "$2")"
+  [ "$answer" = 200 ] || fail "The registry answered $answer for the digest of $1."
   # Again: a new package gets its visibility only with its first image.
-  check_private "${repository[$name]}"
+  check_private "$1"
+}
+
+# A short failure of the network must not turn the run red: the version would have to be deleted.
+for name in "${names[@]}"; do
+  checked=""
+  for attempt in 1 2 3; do
+    if (check_published "${repository[$name]}" "${digest[$name]}"); then
+      checked=1
+      break
+    fi
+    sleep 10
+  done
+  [ -n "$checked" ] || fail "Both images are published, but the last check of $name failed: do not use them."
 done
