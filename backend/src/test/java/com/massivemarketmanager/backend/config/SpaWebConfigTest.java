@@ -114,9 +114,20 @@ class SpaWebConfigTest {
     });
   }
 
-  @Test
-  void aMissingAssetIsNotAnsweredWithThePage() {
-    run((mvc, context) -> assertThat(answer(mvc, "/assets/missing.js", "identity").getStatus()).isEqualTo(404));
+  /** Without security: a signed-in user gets as far as this with an unknown path of the API. */
+  @ParameterizedTest
+  @ValueSource(strings = {"/assets/missing.js", "/api/unknown"})
+  void aMissingAssetOrEndpointIsNotAnsweredWithThePage(String path) {
+    run((mvc, context) -> assertThat(answer(mvc, path, "identity").getStatus()).isEqualTo(404));
+  }
+
+  /** As in the image of the dev stack (#247). What the client and the log get: MissingPageWebTest. */
+  @ParameterizedTest
+  @CsvSource({"/, 404", "/index.html, 404", "/auth/verify, 404", "/robots.txt, 200"})
+  void withoutThePageOnlyRealFilesAreServed(String path, int status) throws IOException {
+    Files.delete(classpath.resolve("static/index.html"));
+
+    run((mvc, context) -> assertThat(answer(mvc, path, "identity").getStatus()).isEqualTo(status));
   }
 
   private interface Check {
@@ -180,7 +191,7 @@ class SpaWebConfigTest {
     Files.writeString(file, content);
   }
 
-  /** Looks here first, so that a frontend built into target/classes does not change the result. */
+  /** Looks for static files only here, so that a frontend built into target/classes does not change the result. */
   private static class FrontendFirst extends URLClassLoader {
 
     FrontendFirst(Path classpath) {
@@ -190,7 +201,7 @@ class SpaWebConfigTest {
     @Override
     public URL getResource(String name) {
       URL own = findResource(name);
-      return own != null ? own : super.getResource(name);
+      return own != null || name.startsWith("static/") ? own : super.getResource(name);
     }
 
     private static URL url(Path directory) {
