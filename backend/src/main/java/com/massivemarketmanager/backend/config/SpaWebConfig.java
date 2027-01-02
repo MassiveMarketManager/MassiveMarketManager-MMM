@@ -53,8 +53,9 @@ public class SpaWebConfig implements WebMvcConfigurer {
                         if (requested.exists() && requested.isReadable()) {
                             return requested;
                         }
-                        // Otherwise — SPA fallback
-                        return location.createRelative("index.html");
+                        // Otherwise — SPA fallback; a jar without the frontend has no page, and null is answered with 404
+                        Resource page = location.createRelative("index.html");
+                        return page.exists() ? page : null;
                     }
                 });
     }
